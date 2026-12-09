@@ -9,7 +9,6 @@
 //             - 50 Birr Stake Added
 //             - Invalid Bingo Socket Emit Added
 //             - 2 bots only, no force win
-//             - WIN CONDITION: 2 completed lines required (was 1)
 // ================================================================
 
 require('dotenv').config();
@@ -1111,13 +1110,6 @@ function startCalling(stake) {
   }, 4000);
 }
 
-// ============================================================
-//  ✅ WIN CONDITION – 2 completed lines required
-//     Lines = 5 rows + 5 columns + 2 diagonals + 1 four-corners
-//     Any TWO of these complete + lastCalled ∈ one of them = win.
-// ============================================================
-const LINES_REQUIRED_TO_WIN = 2;
-
 function getLines(card) {
   const lines = [];
   for (let r = 0; r < 5; r++) lines.push([card[r][0], card[r][1], card[r][2], card[r][3], card[r][4]]);
@@ -1128,12 +1120,15 @@ function getLines(card) {
   return lines;
 }
 function isLineComplete(line, marked) { return line.every(val => val === 'FREE' || marked.includes(val)); }
-function getCompletedLines(card, marked) { return getLines(card).filter(line => isLineComplete(line, marked)); }
 function isBingoValidOnLastCall(card, marked, lastCalled) {
   if (lastCalled === null) return false;
-  const completed = getCompletedLines(card, marked);
-  if (completed.length < LINES_REQUIRED_TO_WIN) return false;
-  return completed.some(line => line.includes(lastCalled));
+  const lines = getLines(card);
+  for (const line of lines) {
+    if (!isLineComplete(line, marked)) continue;
+    if (!line.includes(lastCalled)) continue;
+    return true;
+  }
+  return false;
 }
 
 async function endGameWithWinners(stake) {
