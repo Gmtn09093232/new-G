@@ -1295,7 +1295,14 @@ app.get('/admin/bots-status', (req, res) => {
       cardNumber: player ? player.cardNumber : null
     };
   });
-  res.json({ success: true, bots: botData, currentGame: gameCounter });
+  const game20 = getGame(20);
+  res.json({ 
+    success: true, 
+    bots: botData, 
+    currentGame: gameCounter,
+    calledNumbers: game20 ? game20.calledNumbers : [],
+    status20: game20 ? game20.status : 'lobby'
+  });
 });
 
 app.post('/admin/bot-reset-balance', async (req, res) => {
