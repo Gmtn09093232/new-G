@@ -173,12 +173,31 @@ async function fetchStats() {
       fetchJSON(historyUrl),
       fetchJSON(`/admin/bots-status?secret=${encodeURIComponent(ADMIN_SECRET)}`)
     ]);
-    // Changed: passing the full statusData object instead of statusData.bots
     renderStats(historyData.history, statusData);
   } catch (err) {
     showMessage('Error loading data: ' + err.message, 'error');
   }
 }
+
+// ✅ NEW: Auto-refresh function that runs silently in the background
+async function autoRefresh() {
+  const from = document.getElementById('fromDate').value;
+  const to = document.getElementById('toDate').value;
+  let historyUrl = `/admin/bot-history?secret=${encodeURIComponent(ADMIN_SECRET)}`;
+  if (from) historyUrl += `&from=${from}`;
+  if (to) historyUrl += `&to=${to}`;
+  try {
+    const [historyData, statusData] = await Promise.all([
+      fetchJSON(historyUrl),
+      fetchJSON(`/admin/bots-status?secret=${encodeURIComponent(ADMIN_SECRET)}`)
+    ]);
+    // Re-render silently
+    renderStats(historyData.history, statusData);
+  } catch (err) {
+    console.warn('Auto-refresh failed:', err.message);
+  }
+}
+
 async function resetBalance(botId, newBalance) {
   if (isNaN(newBalance) || newBalance < 0) { showMessage('Invalid balance amount', 'error'); return; }
   try {
@@ -236,7 +255,7 @@ async function forceWin(botId) {
     const data = await resp.json();
     if (!data.success) throw new Error(data.error || 'Failed');
     showMessage(`${botId} forced to win! Game ending.`, 'success');
-    setTimeout(() => fetchStats(), 3000);
+    // Auto-refresh will catch the update within 3 seconds
   } catch (err) { showMessage('Error: ' + err.message, 'error'); }
 }
 function renderStats(history, statusData) {
@@ -327,10 +346,17 @@ function promptSetBalance(botId, currentBalance) {
   const newBalance = prompt(`Enter new balance for ${botId}:`, currentBalance);
   if (newBalance !== null) resetBalance(botId, parseFloat(newBalance));
 }
+
+// Initialize dates
 const today = new Date().toISOString().split('T')[0];
 document.getElementById('fromDate').value = today;
 document.getElementById('toDate').value = today;
+
+// Initial load
 fetchStats();
+
+// ✅ START AUTO-REFRESH: Polls the server every 3000ms (3 seconds)
+setInterval(autoRefresh, 3000);
 </script>
 </body>
 </html>
