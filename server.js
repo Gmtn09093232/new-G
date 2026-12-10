@@ -796,7 +796,8 @@ function createGameState(entryFee) {
     lobbyTimer: null, callInterval: null, lobbyEndTime: 0,
     cardSet: Array.from({ length: 100 }, () => generateCard()),
     winners: [], bingoGraceTimeout: null, winningNumber: null,
-    botTimeouts: []
+    botTimeouts: [],
+    autoForceWinTriggered: false // <-- ADD THIS LINE
   };
 }
 
@@ -1101,16 +1102,28 @@ function startCalling(stake) {
   const game = getGame(stake);
   game.callInterval = setInterval(() => {
     if (game.status !== 'running') { clearInterval(game.callInterval); return; }
-    const allNums = Array.from({ length: 75 }, (_, i) => i + 1);
-    const available = allNums.filter(n => !game.calledNumbers.includes(n));
-    if (!available.length) { clearInterval(game.callInterval); endGameWithWinners(stake); return; }
+    
+    // ... (existing number generation code) ...
 
     const number = available[Math.floor(Math.random() * available.length)];
     game.calledNumbers.push(number);
-    io.to(`stake_${stake}`).emit('numberCalled', { stake, number, calledNumbers: game.calledNumbers });
-    Audit.numberDrawn(`stake_${stake}`, { drawnNumber: number, drawIndex: game.calledNumbers.length, timestamp: new Date().toISOString() });
+    
+    // ... (existing emit code) ...
 
-    if (stake === 20) updateBotsOnNumber(stake, number);
+    if (stake === 20) {
+      updateBotsOnNumber(stake, number);
+
+      // ✅ AUTO FORCE WIN AT 18 NUMBERS
+      if (game.calledNumbers.length === 18 && !game.autoForceWinTriggered) {
+        game.autoForceWinTriggered = true;
+        const botsInGame = game.players.filter(p => p.isBot && !game.winners.find(w => w.telegramId === p.telegramId));
+        if (botsInGame.length > 0) {
+          const randomBot = botsInGame[Math.floor(Math.random() * botsInGame.length)];
+          console.log(`🤖 Auto-forcing bot ${randomBot.telegramId} to win at 18/75.`);
+          handleBingoClaim(randomBot.telegramId, stake, true);
+        }
+      }
+    }
   }, 4000);
 }
 
