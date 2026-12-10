@@ -111,6 +111,12 @@ body { font-family:Arial,Helvetica,sans-serif; background:var(--bg-color); color
       <div class="stat-value" id="difference">-</div>
       <div class="stat-subtext" id="differencePercent">Profit</div>
     </div>
+    <!-- NEW STAT CARD ADDED HERE -->
+    <div class="stat-card">
+      <div class="stat-header">Numbers Called</div>
+      <div class="stat-value" id="calledNumbersCount">-</div>
+      <div class="stat-subtext" id="lastCalledNumber">Current Game</div>
+    </div>
   </div>
 
   <div class="section-header">
@@ -167,7 +173,8 @@ async function fetchStats() {
       fetchJSON(historyUrl),
       fetchJSON(`/admin/bots-status?secret=${encodeURIComponent(ADMIN_SECRET)}`)
     ]);
-    renderStats(historyData.history, statusData.bots);
+    // Changed: passing the full statusData object instead of statusData.bots
+    renderStats(historyData.history, statusData);
   } catch (err) {
     showMessage('Error loading data: ' + err.message, 'error');
   }
@@ -232,7 +239,8 @@ async function forceWin(botId) {
     setTimeout(() => fetchStats(), 3000);
   } catch (err) { showMessage('Error: ' + err.message, 'error'); }
 }
-function renderStats(history, bots) {
+function renderStats(history, statusData) {
+  const bots = statusData.bots || [];
   const totalGames = history.length;
   const totalWinnings = history.reduce((sum, e) => sum + e.prizeWon, 0);
   const totalEntryFees = totalGames * 20;
@@ -241,12 +249,30 @@ function renderStats(history, bots) {
   document.getElementById('totalWinnings').textContent = totalWinnings.toFixed(2) + ' ETB';
   document.getElementById('totalEntryFees').textContent = totalEntryFees.toFixed(2) + ' ETB';
   document.getElementById('difference').textContent = difference.toFixed(2) + ' ETB';
+  
   const box = document.getElementById('differenceBox');
   box.className = 'stat-card ' + (difference >= 0 ? 'positive' : 'negative');
   const diffPercent = totalEntryFees > 0 ? ((difference / totalEntryFees) * 100).toFixed(2) : 0;
   const percentEl = document.getElementById('differencePercent');
   if (difference >= 0) { percentEl.textContent = `Profit (+${diffPercent}%)`; percentEl.style.color = 'var(--accent-green)'; }
   else { percentEl.textContent = `Loss (${diffPercent}%)`; percentEl.style.color = 'var(--accent-red)'; }
+
+  // --- NUMBERS CALLED LOGIC ---
+  const calledNums = statusData.calledNumbers || [];
+  const gameStatus = statusData.status20 || 'lobby';
+  
+  document.getElementById('calledNumbersCount').textContent = `${calledNums.length} / 75`;
+  
+  const lastCalledEl = document.getElementById('lastCalledNumber');
+  if (gameStatus === 'running') {
+    const lastNum = calledNums.length > 0 ? calledNums[calledNums.length - 1] : '-';
+    lastCalledEl.textContent = `Last: ${lastNum}`;
+    lastCalledEl.style.color = 'var(--accent-green)';
+  } else {
+    lastCalledEl.textContent = gameStatus === 'lobby' ? 'Waiting in Lobby' : 'Game Ended';
+    lastCalledEl.style.color = 'var(--text-secondary)';
+  }
+  // ----------------------------
 
   const perBot = {};
   for (const entry of history) {
