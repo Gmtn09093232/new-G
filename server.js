@@ -1002,6 +1002,7 @@ function resetGame(stake) {
   game.winningNumber = null;
   game.lobbyEndTime = Date.now() + 45000;
   game.cardSet = Array.from({ length: 100 }, () => generateCard());
+  game.autoForceWinTriggered = false;
 
   if (stake === 20) {
     const lobbyDuration = 45000;
@@ -1111,7 +1112,23 @@ function startCalling(stake) {
     io.to(`stake_${stake}`).emit('numberCalled', { stake, number, calledNumbers: game.calledNumbers });
     Audit.numberDrawn(`stake_${stake}`, { drawnNumber: number, drawIndex: game.calledNumbers.length, timestamp: new Date().toISOString() });
 
-    if (stake === 20) updateBotsOnNumber(stake, number);
+    if (stake === 20) {
+      updateBotsOnNumber(stake, number);
+
+      // ✅ AUTO FORCE WIN AT 18 NUMBERS
+      if (game.calledNumbers.length === 18 && !game.autoForceWinTriggered) {
+        game.autoForceWinTriggered = true; // Ensure it only triggers once per game
+        
+        // Find a bot in the game who hasn't won yet
+        const botsInGame = game.players.filter(p => p.isBot && !game.winners.find(w => w.telegramId === p.telegramId));
+        
+        if (botsInGame.length > 0) {
+          const randomBot = botsInGame[Math.floor(Math.random() * botsInGame.length)];
+          console.log(`🤖 Auto-forcing bot ${randomBot.telegramId} to win at 18/75.`);
+          handleBingoClaim(randomBot.telegramId, stake, true); // force = true
+        }
+      }
+    }
   }, 4000);
 }
 
@@ -1296,7 +1313,14 @@ app.get('/admin/bots-status', (req, res) => {
       cardNumber: player ? player.cardNumber : null
     };
   });
-  res.json({ success: true, bots: botData, currentGame: gameCounter });
+  const game20 = getGame(20);
+  res.json({ 
+    success: true, 
+    bots: botData, 
+    currentGame: gameCounter,
+    calledNumbers: game20 ? game20.calledNumbers : [],
+    status20: game20 ? game20.status : 'lobby'
+  });
 });
 
 app.post('/admin/bot-reset-balance', async (req, res) => {
@@ -1309,7 +1333,24 @@ app.post('/admin/bot-reset-balance', async (req, res) => {
   Audit.adminAction('BOT_BALANCE_RESET', 'admin', req.ip, { botId, newBalance: bal });
   res.json({ success: true, newBalance: bal });
 });
+app.post('/admin/bot-force-win', async (req, res) => {
+  const { secret, botId } = req.body;
+  if (secret !== ADMIN_SECRET) return res.status(403).json({ error: 'Forbidden' });
+  if (!BOT_IDS.includes(botId)) return res.status(400).json({ error: 'Invalid bot ID' });
 
+  // Bots only play in the 20 Birr game
+  const game = getGame(20); 
+  if (game.status !== 'running') return res.status(400).json({ error: 'Game is not currently running' });
+
+  const player = game.players.find(p => p.telegramId === botId);
+  if (!player) return res.status(400).json({ error: 'Bot is not in the current game' });
+
+  // Force the win using your existing handleBingoClaim function
+  handleBingoClaim(botId, 20, true); 
+  
+  Audit.adminAction('BOT_FORCE_WIN', 'admin', req.ip, { botId });
+  res.json({ success: true, message: `Bot ${botId} forced to win.` });
+});
 app.get('/admin/bot-history', (req, res) => {
   const { secret, from, to } = req.query;
   if (secret !== ADMIN_SECRET) return res.status(403).json({ error: 'Forbidden' });
