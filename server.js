@@ -1314,46 +1314,44 @@ async function endGameWithWinners(stake) {
     });
   }
 
-  const realWinnersFinal = game.winners.filter(w => !w.isBot);
-  if (realWinnersFinal.length > 0) {
-    game.winners = game.winners.filter(w => !w.isBot);
-  }
-
+  // ============================================================
+  //  FAIR PAYOUT — bots are treated exactly like real players.
+  //  Every winner (bot + human) gets an equal share of the pool.
+  //  Entry fee was already deducted in startGame, so we only add
+  //  the prize here — same as a real player's balance top-up.
+  // ============================================================
   if (game.winners.length > 0) {
-    const finalRealWinners = game.winners.filter(w => !w.isBot);
-    const finalBotWinners = game.winners.filter(w => w.isBot);
-    let prizeEachReal = 0, prizeEachBot = 0;
-    if (finalRealWinners.length > 0) {
-      prizeEachReal = Math.floor(game.prizePool / finalRealWinners.length);
-      prizeEachBot = 0;
-    } else {
-      prizeEachBot = Math.floor(game.prizePool / finalBotWinners.length);
-    }
+    const totalWinners = game.winners.length;
+    const prizeEach = Math.floor(game.prizePool / totalWinners);
 
+    const finalRealWinners = game.winners.filter(w => !w.isBot);
+    const finalBotWinners  = game.winners.filter(w =>  w.isBot);
+
+    // --- Pay real winners (persisted to Supabase) ---
     for (const w of finalRealWinners) {
       const user = users[w.telegramId];
-      if (user) {
-        user.balance += prizeEachReal;
-        await supabase.from('users').update({ balance: user.balance }).eq('telegram_id', w.telegramId);
-        const winnerSocket = await getSocketByUserId(w.telegramId);
-        if (winnerSocket) winnerSocket.emit('balanceUpdate', user.balance);
-        Audit.winPaidOut(`stake_${stake}`, w.telegramId, null, {
-          amount: prizeEachReal, currency: 'ETB', totalPrizePool: game.prizePool,
-          totalWinners: game.winners.length, stake
-        });
-        detectRapidWins(`stake_${stake}`, w.telegramId, null);
-      }
+      if (!user) continue;
+      user.balance += prizeEach;
+      await supabase.from('users').update({ balance: user.balance }).eq('telegram_id', w.telegramId);
+      const winnerSocket = await getSocketByUserId(w.telegramId);
+      if (winnerSocket) winnerSocket.emit('balanceUpdate', user.balance);
+      Audit.winPaidOut(`stake_${stake}`, w.telegramId, null, {
+        amount: prizeEach, currency: 'ETB', totalPrizePool: game.prizePool,
+        totalWinners, stake
+      });
+      detectRapidWins(`stake_${stake}`, w.telegramId, null);
     }
 
+    // --- Pay bot winners (same amount — "just like a real player") ---
     for (const w of finalBotWinners) {
-      const bal = botBalances.get(w.telegramId) || 0;
-      botBalances.set(w.telegramId, bal + prizeEachBot);
+      const oldBal = botBalances.get(w.telegramId) || 0;
+      botBalances.set(w.telegramId, oldBal + prizeEach);
+      console.log(`🤖 Bot ${w.telegramId} won ${prizeEach} ETB — new balance ${oldBal + prizeEach}`);
     }
 
+    // --- Record ALL winners in the admin winner feed ---
     for (const w of game.winners) {
-      const entry = recordWinnerEntry(stake, w,
-        finalRealWinners.length > 0 ? prizeEachReal : prizeEachBot,
-        game.prizePool, game.winningNumber);
+      const entry = recordWinnerEntry(stake, w, prizeEach, game.prizePool, game.winningNumber);
       adminNamespace.emit('admin:winner', entry);
     }
 
@@ -1362,9 +1360,9 @@ async function endGameWithWinners(stake) {
     io.to(`stake_${stake}`).emit('gameEnded', {
       stake,
       winningCards: winningCards,
-      prizeEach: finalRealWinners.length > 0 ? prizeEachReal : prizeEachBot,
+      prizeEach: prizeEach,
       totalPrize: game.prizePool,
-      winnerCount: game.winners.length,
+      winnerCount: totalWinners,
       winningNumber: game.winningNumber
     });
   } else {
