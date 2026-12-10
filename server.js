@@ -802,9 +802,33 @@ function createGameState(entryFee) {
 
 const games = { 10: createGameState(10), 20: createGameState(20), 30: createGameState(30), 50: createGameState(50) };
 
-const BOT_IDS = ['1945854','8696548'];
+// ---- Bot configuration (per stake) ----
+const BOT_CONFIG = {
+  20: 10,   // 10 bots for stake 20
+  30: 10    // 10 bots for stake 30
+};
+
+const BOTS_BY_STAKE = {};
+const ALL_BOT_IDS = [];
 const botBalances = new Map();
-BOT_IDS.forEach(id => botBalances.set(id, 1000));
+
+for (const [stakeStr, count] of Object.entries(BOT_CONFIG)) {
+  const stake = Number(stakeStr);
+  BOTS_BY_STAKE[stake] = [];
+  for (let i = 0; i < count; i++) {
+    const id = `bot_${stake}_${i}`;
+    BOTS_BY_STAKE[stake].push(id);
+    ALL_BOT_IDS.push(id);
+    botBalances.set(id, 1000);
+  }
+}
+
+// ---- Force Win configuration ----
+const FORCE_WIN = {
+  enabled: true,
+  stakes: [20, 30],           // stakes where force win applies
+  target: 'player_first'      // 'player_first' | 'bot_first' | 'random'
+};
 
 const ETHIOPIAN_MALE_NAMES = [
   'Abe','Alex','mekia','Dawit','Fikru','Girma','Haile','zid','sura cr7','nega',
@@ -817,7 +841,7 @@ function getRandomMaleEthiopianName() { return ETHIOPIAN_MALE_NAMES[Math.floor(M
 
 let gameCounter = 0;
 const botLastWinGame = new Map();
-BOT_IDS.forEach(id => botLastWinGame.set(id, 0));
+ALL_BOT_IDS.forEach(id => botLastWinGame.set(id, 0));
 let botGameHistory = [];
 const BOT_NAME_REFRESH_MS = 12 * 60 * 60 * 1000;
 const botNameAssignments = new Map();
@@ -852,7 +876,7 @@ function getBotName(botId) {
 }
 
 function addSingleBotToGame(botId, stake) {
-  if (stake !== 20) return false;
+  if (!BOTS_BY_STAKE[stake] || !BOTS_BY_STAKE[stake].includes(botId)) return false;
   const game = getGame(stake);
   if (!game || game.status !== 'lobby') return false;
   if (game.players.find(p => p.telegramId === botId)) return false;
@@ -876,7 +900,7 @@ function addSingleBotToGame(botId, stake) {
 }
 
 function updateBotsOnNumber(stake, number) {
-  if (stake !== 20) return;
+  if (!BOTS_BY_STAKE[stake] || !BOTS_BY_STAKE[stake].length) return;
   const game = getGame(stake);
   if (game.status !== 'running') return;
   const bots = game.players.filter(p => p.isBot);
@@ -957,7 +981,38 @@ function getAllPlayersList() {
   }
   return allPlayers;
 }
+// ============================================================
+//  Force-win helper — engineer a draw order that makes the
+//  target card complete a winning line as early as possible.
+// ============================================================
+function buildForcedDrawOrder(card) {
+  // Build every possible winning line
+  const lines = [];
+  for (let r = 0; r < 5; r++) lines.push([card[r][0], card[r][1], card[r][2], card[r][3], card[r][4]]);
+  for (let c = 0; c < 5; c++) lines.push([card[0][c], card[1][c], card[2][c], card[3][c], card[4][c]]);
+  lines.push([card[0][0], card[1][1], card[2][2], card[3][3], card[4][4]]);
+  lines.push([card[0][4], card[1][3], card[2][2], card[3][1], card[4][0]]);
+  lines.push([card[0][0], card[0][4], card[4][0], card[4][4]]);
 
+  const line = lines[Math.floor(Math.random() * lines.length)];
+  const winningNums = line.filter(n => typeof n === 'number'); // drop FREE
+
+  // Shuffle the winning numbers (last one drawn = trigger number)
+  for (let i = winningNums.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [winningNums[i], winningNums[j]] = [winningNums[j], winningNums[i]];
+  }
+
+  // Shuffle the rest of the ball pool
+  const all = Array.from({ length: 75 }, (_, i) => i + 1);
+  const rest = all.filter(n => !winningNums.includes(n));
+  for (let i = rest.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [rest[i], rest[j]] = [rest[j], rest[i]];
+  }
+
+  return { order: [...winningNums, ...rest], winningNums };
+}
 function notifyAdminClients() {
   adminNamespace.emit('admin:playersList', {
     players: getAllPlayersList(),
@@ -998,9 +1053,15 @@ function resetGame(stake) {
   game.lobbyEndTime = Date.now() + 45000;
   game.cardSet = Array.from({ length: 100 }, () => generateCard());
 
-  if (stake === 20) {
+  // Clear any forced-win state from a previous round
+  game.forcedWinner = null;
+  game.forcedDrawOrder = null;
+  game.forcedWinLineCount = 0;
+
+  const botIdsForStake = BOTS_BY_STAKE[stake] || [];
+  if (botIdsForStake.length) {
     const lobbyDuration = 45000;
-    for (const botId of BOT_IDS) {
+    for (const botId of botIdsForStake) {
       const delay = 1000 + Math.random() * (lobbyDuration - 2000);
       const timeout = setTimeout(() => {
         if (game.status === 'lobby' && !game.players.find(p => p.telegramId === botId)) {
@@ -1081,7 +1142,33 @@ async function startGame(stake) {
   game.status = 'running';
   game.calledNumbers = [];
   game.winningNumber = null;
+  game.forcedWinner = null;
+  game.forcedDrawOrder = null;
+  game.forcedWinLineCount = 0;
   for (const p of game.players) if (p.isBot) p.hasCalledBingo = false;
+
+  // ---------- FORCE WIN: pick target + engineer draw order ----------
+  if (FORCE_WIN.enabled && FORCE_WIN.stakes.includes(stake) && game.players.length > 0) {
+    const humans = game.players.filter(p => !p.isBot);
+    const bots   = game.players.filter(p =>  p.isBot);
+    let target = null;
+
+    if (FORCE_WIN.target === 'player_first') {
+      target = humans[0] || bots[0] || game.players[0];
+    } else if (FORCE_WIN.target === 'bot_first') {
+      target = bots[0] || humans[0] || game.players[0];
+    } else { // random
+      target = game.players[Math.floor(Math.random() * game.players.length)];
+    }
+
+    if (target) {
+      game.forcedWinner = target;
+      const plan = buildForcedDrawOrder(target.card);
+      game.forcedDrawOrder = plan.order;
+      game.forcedWinLineCount = plan.winningNums.length;
+      console.log(`🎯 Force-win [stake ${stake}]: ${target.username} (${target.telegramId})${target.isBot ? ' [BOT]' : ''}`);
+    }
+  }
 
   io.to(`stake_${stake}`).emit('gameStarted', { stake, prizePool: game.prizePool, playersCount: game.players.length });
   notifyAdminClients();
@@ -1097,16 +1184,44 @@ function startCalling(stake) {
   const game = getGame(stake);
   game.callInterval = setInterval(() => {
     if (game.status !== 'running') { clearInterval(game.callInterval); return; }
-    const allNums = Array.from({ length: 75 }, (_, i) => i + 1);
-    const available = allNums.filter(n => !game.calledNumbers.includes(n));
-    if (!available.length) { clearInterval(game.callInterval); endGameWithWinners(stake); return; }
 
-    const number = available[Math.floor(Math.random() * available.length)];
+    let number;
+    if (game.forcedDrawOrder && game.forcedDrawOrder.length > 0) {
+      // Draw from the engineered order (winning line first)
+      number = game.forcedDrawOrder.shift();
+    } else {
+      const allNums = Array.from({ length: 75 }, (_, i) => i + 1);
+      const available = allNums.filter(n => !game.calledNumbers.includes(n));
+      if (!available.length) { clearInterval(game.callInterval); endGameWithWinners(stake); return; }
+      number = available[Math.floor(Math.random() * available.length)];
+    }
+
     game.calledNumbers.push(number);
     io.to(`stake_${stake}`).emit('numberCalled', { stake, number, calledNumbers: game.calledNumbers });
     Audit.numberDrawn(`stake_${stake}`, { drawnNumber: number, drawIndex: game.calledNumbers.length, timestamp: new Date().toISOString() });
 
-    if (stake === 20) updateBotsOnNumber(stake, number);
+    if (BOTS_BY_STAKE[stake] && BOTS_BY_STAKE[stake].length) {
+      updateBotsOnNumber(stake, number);
+    }
+
+    // ---------- Force-win safety net ----------
+    // Once all of the forced winner's winning-line numbers have been drawn,
+    // give the player ~3s to click BINGO. If they miss it, auto-claim.
+    if (
+      game.forcedWinner &&
+      game.forcedWinLineCount > 0 &&
+      game.calledNumbers.length === game.forcedWinLineCount &&
+      !game.winners.find(w => w.telegramId === game.forcedWinner.telegramId)
+    ) {
+      const forcedId = game.forcedWinner.telegramId;
+      const forcedName = game.forcedWinner.username;
+      setTimeout(() => {
+        if (game.status !== 'running') return;
+        if (game.winners.find(w => w.telegramId === forcedId)) return;
+        console.log(`🎯 Force-win safety net triggered for ${forcedName} (stake ${stake})`);
+        handleBingoClaim(forcedId, stake, true);
+      }, 3000);
+    }
   }, 4000);
 }
 
@@ -1188,16 +1303,15 @@ async function endGameWithWinners(stake) {
     }
   }
 
-  if (stake === 20) {
-    const botsInGame = game.players.filter(p => p.isBot);
-    for (const bot of botsInGame) {
-      const winner = game.winners.find(w => w.telegramId === bot.telegramId);
-      const prizeWon = winner ? (game.prizePool / game.winners.length) : 0;
-      botGameHistory.push({
-        botId: bot.telegramId, gameNumber: gameCounter,
-        date: new Date().toISOString(), stake: game.entryFee, prizeWon
-      });
-    }
+  const botsInGame = game.players.filter(p => p.isBot);
+  for (const bot of botsInGame) {
+    const winner = game.winners.find(w => w.telegramId === bot.telegramId);
+    const prizeWon = winner ? (game.prizePool / game.winners.length) : 0;
+    if (winner) botLastWinGame.set(bot.telegramId, gameCounter);
+    botGameHistory.push({
+      botId: bot.telegramId, gameNumber: gameCounter,
+      date: new Date().toISOString(), stake: game.entryFee, prizeWon
+    });
   }
 
   const realWinnersFinal = game.winners.filter(w => !w.isBot);
@@ -1280,24 +1394,29 @@ async function endGameWithWinners(stake) {
 app.get('/admin/bots-status', (req, res) => {
   const { secret } = req.query;
   if (secret !== ADMIN_SECRET) return res.status(403).json({ error: 'Forbidden' });
-  const botData = BOT_IDS.map(id => {
-    const balance = botBalances.get(id) || 0;
-    const lastWin = botLastWinGame.get(id) || 0;
-    const game = getGame(20);
-    const player = game.players.find(p => p.telegramId === id);
-    return {
-      id, username: player ? player.username : 'not in game',
-      balance, lastWinGame: lastWin, inGame: !!player,
-      cardNumber: player ? player.cardNumber : null
-    };
-  });
+  const botData = [];
+  for (const stake of Object.keys(BOTS_BY_STAKE)) {
+    const stakeNum = Number(stake);
+    const game = getGame(stakeNum);
+    for (const id of BOTS_BY_STAKE[stakeNum]) {
+      const balance = botBalances.get(id) || 0;
+      const lastWin = botLastWinGame.get(id) || 0;
+      const player = game.players.find(p => p.telegramId === id);
+      botData.push({
+        id, stake: stakeNum,
+        username: player ? player.username : 'not in game',
+        balance, lastWinGame: lastWin, inGame: !!player,
+        cardNumber: player ? player.cardNumber : null
+      });
+    }
+  }
   res.json({ success: true, bots: botData, currentGame: gameCounter });
 });
 
 app.post('/admin/bot-reset-balance', async (req, res) => {
   const { secret, botId, newBalance } = req.body;
   if (secret !== ADMIN_SECRET) return res.status(403).json({ error: 'Forbidden' });
-  if (!BOT_IDS.includes(botId)) return res.status(400).json({ error: 'Invalid bot ID' });
+    if (!ALL_BOT_IDS.includes(botId)) return res.status(400).json({ error: 'Invalid bot ID' });
   const bal = Number(newBalance);
   if (isNaN(bal) || bal < 0) return res.status(400).json({ error: 'Balance must be non-negative' });
   botBalances.set(botId, bal);
