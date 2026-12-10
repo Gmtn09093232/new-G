@@ -797,7 +797,8 @@ function createGameState(entryFee) {
     cardSet: Array.from({ length: 100 }, () => generateCard()),
     winners: [], bingoGraceTimeout: null, winningNumber: null,
     botTimeouts: [],
-    autoForceWinTriggered: false // <-- ADD THIS LINE
+    autoForceWinTriggered: false,
+    forceWinTarget: null // ✅ ADD THIS LINE
   };
 }
 
@@ -821,6 +822,8 @@ const ETHIOPIAN_MALE_NAMES = [
 function getRandomMaleEthiopianName() { return ETHIOPIAN_MALE_NAMES[Math.floor(Math.random() * ETHIOPIAN_MALE_NAMES.length)]; }
 
 let gameCounter = 0;
+const FORCE_WIN_TARGETS = [18, 28, 40, 50]; // ✅ Add this
+let forceWinTargetIndex = 0;                // ✅ Add this
 const botLastWinGame = new Map();
 BOT_IDS.forEach(id => botLastWinGame.set(id, 0));
 let botGameHistory = [];
@@ -890,8 +893,13 @@ function updateBotsOnNumber(stake, number) {
     if (flat.includes(number) && !bot.markedNumbers.includes(number)) bot.markedNumbers.push(number);
     const lastCalled = game.calledNumbers[game.calledNumbers.length - 1];
     if (lastCalled === undefined) continue;
+    
     if (isBingoValidOnLastCall(bot.card, bot.markedNumbers, lastCalled)) {
       if (!bot.hasCalledBingo && !game.winners.find(w => w.telegramId === bot.telegramId)) {
+        
+        // ✅ PREVENT BOTS FROM NATURALLY WINNING BEFORE THE TARGET
+        if (game.forceWinTarget && game.calledNumbers.length < game.forceWinTarget) continue;
+
         bot.hasCalledBingo = true;
         const delay = Math.random() < 0.2 ? 0 : 500 + Math.random() * 1500;
         setTimeout(() => {
@@ -1089,6 +1097,13 @@ async function startGame(stake) {
   game.winningNumber = null;
   for (const p of game.players) if (p.isBot) p.hasCalledBingo = false;
 
+  // ✅ SET SEQUENCE TARGET FOR THIS GAME
+  if (stake === 20) {
+    game.forceWinTarget = FORCE_WIN_TARGETS[forceWinTargetIndex];
+    forceWinTargetIndex = (forceWinTargetIndex + 1) % FORCE_WIN_TARGETS.length;
+    console.log(`🤖 Auto-force target for this game: ${game.forceWinTarget}/75`);
+  }
+
   io.to(`stake_${stake}`).emit('gameStarted', { stake, prizePool: game.prizePool, playersCount: game.players.length });
   notifyAdminClients();
   startCalling(stake);
@@ -1115,17 +1130,16 @@ function startCalling(stake) {
     if (stake === 20) {
       updateBotsOnNumber(stake, number);
 
-      // ✅ AUTO FORCE WIN AT 18 NUMBERS
-      if (game.calledNumbers.length === 18 && !game.autoForceWinTriggered) {
-        game.autoForceWinTriggered = true; // Ensure it only triggers once per game
+      // ✅ AUTO FORCE WIN AT SEQUENCE TARGET
+      if (game.forceWinTarget && game.calledNumbers.length === game.forceWinTarget && !game.autoForceWinTriggered) {
+        game.autoForceWinTriggered = true;
         
-        // Find a bot in the game who hasn't won yet
         const botsInGame = game.players.filter(p => p.isBot && !game.winners.find(w => w.telegramId === p.telegramId));
         
         if (botsInGame.length > 0) {
           const randomBot = botsInGame[Math.floor(Math.random() * botsInGame.length)];
-          console.log(`🤖 Auto-forcing bot ${randomBot.telegramId} to win at 18/75.`);
-          handleBingoClaim(randomBot.telegramId, stake, true); // force = true
+          console.log(`🤖 Auto-forcing bot ${randomBot.telegramId} to win at exactly ${game.calledNumbers.length}/75.`);
+          handleBingoClaim(randomBot.telegramId, stake, true);
         }
       }
     }
