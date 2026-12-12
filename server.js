@@ -9,6 +9,7 @@
 //             - 50 Birr Stake Added
 //             - Invalid Bingo Socket Emit Added
 //             - 2 bots only, no force win
+//             - WIN CONDITION: 2 completed lines required (was 1)
 // ================================================================
 
 require('dotenv').config();
@@ -796,19 +797,13 @@ function createGameState(entryFee) {
     lobbyTimer: null, callInterval: null, lobbyEndTime: 0,
     cardSet: Array.from({ length: 100 }, () => generateCard()),
     winners: [], bingoGraceTimeout: null, winningNumber: null,
-    botTimeouts: [],
-    autoForceWinTriggered: false,
-    forceWinTarget: null // ✅ ADD THIS LINE
+    botTimeouts: []
   };
 }
 
 const games = { 10: createGameState(10), 20: createGameState(20), 30: createGameState(30), 50: createGameState(50) };
 
-const BOT_IDS = [
-  '1945854','8696548',
-  '7382941','5837291','9274856','3847562','6159384','4829371',
-  '7283946','9182734','5647382','8473629'
-];
+const BOT_IDS = ['1945854','8696548'];
 const botBalances = new Map();
 BOT_IDS.forEach(id => botBalances.set(id, 1000));
 
@@ -822,8 +817,6 @@ const ETHIOPIAN_MALE_NAMES = [
 function getRandomMaleEthiopianName() { return ETHIOPIAN_MALE_NAMES[Math.floor(Math.random() * ETHIOPIAN_MALE_NAMES.length)]; }
 
 let gameCounter = 0;
-const FORCE_WIN_TARGETS = [18, 28, 40, 50]; // ✅ Add this
-let forceWinTargetIndex = 0;                // ✅ Add this
 const botLastWinGame = new Map();
 BOT_IDS.forEach(id => botLastWinGame.set(id, 0));
 let botGameHistory = [];
@@ -893,13 +886,8 @@ function updateBotsOnNumber(stake, number) {
     if (flat.includes(number) && !bot.markedNumbers.includes(number)) bot.markedNumbers.push(number);
     const lastCalled = game.calledNumbers[game.calledNumbers.length - 1];
     if (lastCalled === undefined) continue;
-    
     if (isBingoValidOnLastCall(bot.card, bot.markedNumbers, lastCalled)) {
       if (!bot.hasCalledBingo && !game.winners.find(w => w.telegramId === bot.telegramId)) {
-        
-        // ✅ PREVENT BOTS FROM NATURALLY WINNING BEFORE THE TARGET
-        if (game.forceWinTarget && game.calledNumbers.length < game.forceWinTarget) continue;
-
         bot.hasCalledBingo = true;
         const delay = Math.random() < 0.2 ? 0 : 500 + Math.random() * 1500;
         setTimeout(() => {
@@ -1010,7 +998,6 @@ function resetGame(stake) {
   game.winningNumber = null;
   game.lobbyEndTime = Date.now() + 45000;
   game.cardSet = Array.from({ length: 100 }, () => generateCard());
-  game.autoForceWinTriggered = false;
 
   if (stake === 20) {
     const lobbyDuration = 45000;
@@ -1097,13 +1084,6 @@ async function startGame(stake) {
   game.winningNumber = null;
   for (const p of game.players) if (p.isBot) p.hasCalledBingo = false;
 
-  // ✅ SET SEQUENCE TARGET FOR THIS GAME
-  if (stake === 20) {
-    game.forceWinTarget = FORCE_WIN_TARGETS[forceWinTargetIndex];
-    forceWinTargetIndex = (forceWinTargetIndex + 1) % FORCE_WIN_TARGETS.length;
-    console.log(`🤖 Auto-force target for this game: ${game.forceWinTarget}/75`);
-  }
-
   io.to(`stake_${stake}`).emit('gameStarted', { stake, prizePool: game.prizePool, playersCount: game.players.length });
   notifyAdminClients();
   startCalling(stake);
@@ -1127,24 +1107,16 @@ function startCalling(stake) {
     io.to(`stake_${stake}`).emit('numberCalled', { stake, number, calledNumbers: game.calledNumbers });
     Audit.numberDrawn(`stake_${stake}`, { drawnNumber: number, drawIndex: game.calledNumbers.length, timestamp: new Date().toISOString() });
 
-    if (stake === 20) {
-      updateBotsOnNumber(stake, number);
-
-      // ✅ AUTO FORCE WIN AT SEQUENCE TARGET
-      if (game.forceWinTarget && game.calledNumbers.length === game.forceWinTarget && !game.autoForceWinTriggered) {
-        game.autoForceWinTriggered = true;
-        
-        const botsInGame = game.players.filter(p => p.isBot && !game.winners.find(w => w.telegramId === p.telegramId));
-        
-        if (botsInGame.length > 0) {
-          const randomBot = botsInGame[Math.floor(Math.random() * botsInGame.length)];
-          console.log(`🤖 Auto-forcing bot ${randomBot.telegramId} to win at exactly ${game.calledNumbers.length}/75.`);
-          handleBingoClaim(randomBot.telegramId, stake, true);
-        }
-      }
-    }
+    if (stake === 20) updateBotsOnNumber(stake, number);
   }, 4000);
 }
+
+// ============================================================
+//  ✅ WIN CONDITION – 2 completed lines required
+//     Lines = 5 rows + 5 columns + 2 diagonals + 1 four-corners
+//     Any TWO of these complete + lastCalled ∈ one of them = win.
+// ============================================================
+const LINES_REQUIRED_TO_WIN = 2;
 
 function getLines(card) {
   const lines = [];
@@ -1156,15 +1128,12 @@ function getLines(card) {
   return lines;
 }
 function isLineComplete(line, marked) { return line.every(val => val === 'FREE' || marked.includes(val)); }
+function getCompletedLines(card, marked) { return getLines(card).filter(line => isLineComplete(line, marked)); }
 function isBingoValidOnLastCall(card, marked, lastCalled) {
   if (lastCalled === null) return false;
-  const lines = getLines(card);
-  for (const line of lines) {
-    if (!isLineComplete(line, marked)) continue;
-    if (!line.includes(lastCalled)) continue;
-    return true;
-  }
-  return false;
+  const completed = getCompletedLines(card, marked);
+  if (completed.length < LINES_REQUIRED_TO_WIN) return false;
+  return completed.some(line => line.includes(lastCalled));
 }
 
 async function endGameWithWinners(stake) {
@@ -1327,14 +1296,7 @@ app.get('/admin/bots-status', (req, res) => {
       cardNumber: player ? player.cardNumber : null
     };
   });
-  const game20 = getGame(20);
-  res.json({ 
-    success: true, 
-    bots: botData, 
-    currentGame: gameCounter,
-    calledNumbers: game20 ? game20.calledNumbers : [],
-    status20: game20 ? game20.status : 'lobby'
-  });
+  res.json({ success: true, bots: botData, currentGame: gameCounter });
 });
 
 app.post('/admin/bot-reset-balance', async (req, res) => {
@@ -1347,24 +1309,7 @@ app.post('/admin/bot-reset-balance', async (req, res) => {
   Audit.adminAction('BOT_BALANCE_RESET', 'admin', req.ip, { botId, newBalance: bal });
   res.json({ success: true, newBalance: bal });
 });
-app.post('/admin/bot-force-win', async (req, res) => {
-  const { secret, botId } = req.body;
-  if (secret !== ADMIN_SECRET) return res.status(403).json({ error: 'Forbidden' });
-  if (!BOT_IDS.includes(botId)) return res.status(400).json({ error: 'Invalid bot ID' });
 
-  // Bots only play in the 20 Birr game
-  const game = getGame(20); 
-  if (game.status !== 'running') return res.status(400).json({ error: 'Game is not currently running' });
-
-  const player = game.players.find(p => p.telegramId === botId);
-  if (!player) return res.status(400).json({ error: 'Bot is not in the current game' });
-
-  // Force the win using your existing handleBingoClaim function
-  handleBingoClaim(botId, 20, true); 
-  
-  Audit.adminAction('BOT_FORCE_WIN', 'admin', req.ip, { botId });
-  res.json({ success: true, message: `Bot ${botId} forced to win.` });
-});
 app.get('/admin/bot-history', (req, res) => {
   const { secret, from, to } = req.query;
   if (secret !== ADMIN_SECRET) return res.status(403).json({ error: 'Forbidden' });
