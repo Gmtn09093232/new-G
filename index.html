@@ -721,9 +721,12 @@ input[type="file"]::file-selector-button {
     </div>
 
     <div class="balance-top" style="flex-direction:column; align-items:stretch; gap:10px;">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
             <div><span data-key="bal">BAL</span> <span id="grBalance" style="color:#fbbf24; font-weight:bold;">0</span> ETB</div>
-            <div id="grCreatorBadge" style="display:none;">CREATOR</div>
+            <div style="display:flex; align-items:center; gap:6px;">
+                <div id="grCreatorBadge" style="display:none;">CREATOR</div>
+                <div class="timer-badge" id="grLobbyTimer" style="display:none; padding:4px 12px; font-size:1rem;">45s</div>
+            </div>
         </div>
         <div style="display:flex; gap:8px;">
             <button class="btn-primary" style="flex:1; padding:8px;" data-action="deposit"><span data-key="deposit">+Deposit</span></button>
@@ -744,9 +747,9 @@ input[type="file"]::file-selector-button {
         <div style="font-weight:bold; color:#8b95a3; font-size:12px; margin:14px 0 8px;" data-key="yourCardPreview">Your Bingo Card Preview</div>
         <div id="grLobbyCardPreview" class="card-container"></div>
 
-        <div id="grWaitingMsg">Waiting for the room creator to start the game...</div>
+        <div id="grWaitingMsg">Select a Bingo card — you will NOT be charged if you don't pick one before the 45s timer ends.</div>
 
-        <button id="grStartBtn" style="width:100%; padding:14px; margin:12px 0; font-size:1rem; font-weight:bold; display:none;">
+        <button id="grStartBtn" style="display:none; width:100%; padding:14px; margin:12px 0; font-size:1rem; font-weight:bold;">
             Start Game (<span id="grStartPlayerCount">0</span> players)
         </button>
 
@@ -1532,6 +1535,7 @@ function goStake() {
     resetDepositState();
     socket?.disconnect(); socket = null;
     // ✅ If leaving from group mode, clean up
+    stopGroupLobbyTimer();
     groupState.currentRoom = null;
     groupState.userCard = [];
     groupState.markedNumbers = new Set();
@@ -1813,7 +1817,36 @@ const groupState = {
     isGameActive: false
 };
 
+let groupLobbyTimerInterval = null;
 let groupReturnMode = false;   // true when user navigated to History/Wallet/Profile from group room
+
+function stopGroupLobbyTimer() {
+    if (groupLobbyTimerInterval) {
+        clearInterval(groupLobbyTimerInterval);
+        groupLobbyTimerInterval = null;
+    }
+    const el = $('grLobbyTimer');
+    if (el) el.style.display = 'none';
+}
+
+function startGroupLobbyTimer(seconds) {
+    stopGroupLobbyTimer();
+    const el = $('grLobbyTimer');
+    if (!el) return;
+    let left = Math.max(0, Math.floor(seconds));
+    el.style.display = 'inline-block';
+    el.textContent = left + 's';
+    groupLobbyTimerInterval = setInterval(() => {
+        left--;
+        if (left <= 0) {
+            clearInterval(groupLobbyTimerInterval);
+            groupLobbyTimerInterval = null;
+            el.textContent = '0s';
+        } else {
+            el.textContent = left + 's';
+        }
+    }, 1000);
+}
 
 /* ---- Group socket handlers ---- */
 function setupGroupSocketHandlers() {
@@ -1865,17 +1898,13 @@ function setupGroupSocketHandlers() {
         const disp = new Set(d.takenNumbers || []);
         if (groupState.selectedCard !== null) disp.delete(groupState.selectedCard);
         groupState.displayTaken = disp;
-
-        // Update each player's cardNumber in the list
-        if (groupState.currentRoom.players) {
-            // The server doesn't send per-player card details here, so we only refresh the grid
-        }
         scheduleGroupGridPaint();
         updateGroupRoomUI();
     });
 
     socket.on('groupRoom:gameStarted', d => {
         if (!groupState.currentRoom || d.roomId !== groupState.currentRoom.id) return;
+        stopGroupLobbyTimer();
         groupState.currentRoom.status = 'running';
         groupState.currentRoom.prizePool = d.prizePool || 0;
         groupState.isGameActive = true;
@@ -1901,6 +1930,31 @@ function setupGroupSocketHandlers() {
         toast(d.message || 'Bingo claimed!', 'info');
     });
 
+    socket.on('groupRoom:removedNoCard', () => {
+        toast('You were not charged because you did not select a Bingo card.', 'info');
+    });
+
+    socket.on('groupRoom:lobbyReset', d => {
+        if (!groupState.currentRoom || d.roomId !== groupState.currentRoom.id) return;
+        groupState.currentRoom.status = 'lobby';
+        groupState.currentRoom.prizePool = 0;
+        groupState.currentRoom.players = [];
+        groupState.isGameActive = false;
+        groupState.calledNumbers = [];
+        groupState.markedNumbers = new Set();
+        groupState.userCard = [];
+        groupState.selectedCard = null;
+        groupState.takenNumbers = new Set();
+        groupState.serverTaken = new Set();
+        groupState.displayTaken = new Set();
+        $('grSelectedNumber').textContent = '-';
+        showGroupLobbyView();
+        renderGroupCard([], 'grLobbyCardPreview', false);
+        scheduleGroupGridPaint();
+        startGroupLobbyTimer(d.startsIn || 45);
+        updateGroupRoomUI();
+    });
+
     socket.on('groupRoom:gameEnded', d => {
         if (!groupState.currentRoom || d.roomId !== groupState.currentRoom.id) return;
         handleGroupGameEnded(d);
@@ -1909,6 +1963,7 @@ function setupGroupSocketHandlers() {
     socket.on('groupRoom:closed', d => {
         if (!groupState.currentRoom || d.roomId !== groupState.currentRoom.id) return;
         toast('Room closed.', 'info');
+        stopGroupLobbyTimer();
         groupState.currentRoom = null;
         switchPage('groupHomePage');
         socket.emit('groupRooms:list');
@@ -1944,6 +1999,7 @@ function openGroupHome() {
 }
 
 function closeGroupHome() {
+    stopGroupLobbyTimer();
     socket?.disconnect();
     socket = null;
     groupState.currentRoom = null;
@@ -1968,7 +2024,9 @@ function renderGroupRoomList() {
 
     listEl.innerHTML = rooms.map(r => {
         const statusClass = r.status === 'lobby' ? 'lobby' : r.status === 'running' ? 'running' : 'ended';
-        const statusText = r.status === 'lobby' ? 'LOBBY' : r.status === 'running' ? 'IN PROGRESS' : 'ENDED';
+        const statusText = r.status === 'lobby'
+            ? `LOBBY${r.startsIn ? ' · ' + r.startsIn + 's' : ''}`
+            : r.status === 'running' ? 'IN PROGRESS' : 'ENDED';
         const canJoin = r.status === 'lobby' && r.playerCount < r.maxPlayers;
         return `
             <div class="gr-room-card ${statusClass}">
@@ -2043,8 +2101,6 @@ function enterGroupRoom(room) {
     if (me && me.cardNumber) {
         groupState.selectedCard = me.cardNumber;
         $('grSelectedNumber').textContent = me.cardNumber;
-        // NOTE: The server doesn't currently return the card grid for rejoins.
-        // The player will see their card after taking a card the first time in the session.
     } else {
         $('grSelectedNumber').textContent = '-';
     }
@@ -2053,6 +2109,13 @@ function enterGroupRoom(room) {
     showGroupLobbyView();
     buildGroupGridOnce();
     scheduleGroupGridPaint();
+
+    if (room.status === 'lobby') {
+        const secs = room.startsIn ?? Math.max(0, Math.ceil(((room.lobbyEndTime || Date.now() + 45000) - Date.now()) / 1000));
+        startGroupLobbyTimer(secs);
+    } else {
+        stopGroupLobbyTimer();
+    }
 }
 
 /* ---- Leave room ---- */
@@ -2061,6 +2124,7 @@ function leaveGroupRoom() {
         switchPage('groupHomePage');
         return;
     }
+    stopGroupLobbyTimer();
     const roomId = groupState.currentRoom.id;
     socket.emit('groupRoom:leave', { roomId }, () => {
         groupState.currentRoom = null;
@@ -2100,26 +2164,17 @@ function updateGroupRoomUI() {
     // Creator badge
     $('grCreatorBadge').style.display = groupState.isCreator ? 'block' : 'none';
 
-    // Start button visibility
-    const canStart = groupState.isCreator
-        && groupState.currentRoom.status === 'lobby'
-        && groupState.currentRoom.players.length >= 2;
-    if (canStart) {
-        $('grStartBtn').style.display = 'block';
-        $('grStartPlayerCount').textContent = groupState.currentRoom.players.length;
-        $('grWaitingMsg').style.display = 'none';
-    } else {
-        $('grStartBtn').style.display = 'none';
-        $('grWaitingMsg').style.display = groupState.currentRoom.status === 'lobby' ? 'block' : 'none';
-        if (groupState.currentRoom.status === 'lobby') {
-            if (groupState.isCreator) {
-                $('grWaitingMsg').textContent = groupState.currentRoom.players.length < 2
-                    ? 'Waiting for more players to join...'
-                    : 'Ready — click Start Game';
-            } else {
-                $('grWaitingMsg').textContent = 'Waiting for the room creator to start the game...';
-            }
+    // ✅ Auto-start after 45s — hide manual Start button
+    $('grStartBtn').style.display = 'none';
+    if (groupState.currentRoom.status === 'lobby') {
+        $('grWaitingMsg').style.display = 'block';
+        if (!groupState.selectedCard) {
+            $('grWaitingMsg').textContent = "Select a Bingo card — you will NOT be charged if you don't pick one before the 45s timer ends.";
+        } else {
+            $('grWaitingMsg').textContent = 'Game starts automatically when the timer ends...';
         }
+    } else {
+        $('grWaitingMsg').style.display = 'none';
     }
 
     // Players list
@@ -2275,10 +2330,10 @@ function handleGroupGameEnded(d) {
         const winners = d.winners || [];
         const prizeEach = d.prizeEach || 0;
 
-        if (winners.length > 0) {
+           if (winners.length > 0) {
             $('winTitle').innerHTML = winners.length > 1 ? `${winners.length} WINNERS!` : 'BINGO!';
             $('winListContainer').innerHTML = winners.map(w =>
-                `<span class="winner-badge">${escapeHtml(w.username || 'Player')} · Card ${w.cardNumber || '—'}</span>`
+                `<span class="winner-badge">Card ${w.cardNumber || '—'}</span>`
             ).join('');
             $('winPrize').innerHTML = prizeEach + ' <small>ETB</small>';
             $('winnerOverlay').classList.add('active');
@@ -2289,7 +2344,7 @@ function handleGroupGameEnded(d) {
         }
     }
 
-    // Server resets the room after 5s. Auto-rejoin after 6s so the player lands in a fresh lobby.
+    // ✅ Server resets room after 5s and emits lobbyReset. Rejoin after 6s to land in fresh lobby.
     const roomId = groupState.currentRoom?.id;
     setTimeout(() => {
         if (!socket || !roomId) return;
@@ -2297,28 +2352,13 @@ function handleGroupGameEnded(d) {
 
         socket.emit('groupRoom:join', { roomId }, (res) => {
             if (res.error) {
-                // Room may have been closed; fall back to group home
+                stopGroupLobbyTimer();
                 groupState.currentRoom = null;
                 switchPage('groupHomePage');
                 socket.emit('groupRooms:list');
                 return;
             }
-            // Re-entered the room — reset local state
-            groupState.currentRoom = res.room;
-            groupState.isCreator = (res.room.creatorId === authUserId);
-            groupState.userCard = [];
-            groupState.markedNumbers = new Set();
-            groupState.selectedCard = null;
-            groupState.takenNumbers = new Set(res.room.takenNumbers || []);
-            groupState.serverTaken = new Set(res.room.takenNumbers || []);
-            groupState.displayTaken = new Set(res.room.takenNumbers || []);
-            groupState.calledNumbers = [];
-            groupState.isGameActive = false;
-
-            $('grSelectedNumber').textContent = '-';
-            showGroupLobbyView();
-            renderGroupCard([], 'grLobbyCardPreview', false);
-            scheduleGroupGridPaint();
+            enterGroupRoom(res.room);
         });
     }, 6000);
 }
