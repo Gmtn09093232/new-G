@@ -9,7 +9,7 @@
 //             - 50 Birr Stake Added
 //             - Invalid Bingo Socket Emit Added
 //             - 2 bots only, no force win
-//             - WIN CONDITION: 2 completed lines required (was 1)
+//             - Group Home (player-created rooms)
 // ================================================================
 
 require('dotenv').config();
@@ -803,6 +803,304 @@ function createGameState(entryFee) {
 
 const games = { 10: createGameState(10), 20: createGameState(20), 30: createGameState(30), 50: createGameState(50) };
 
+// ================================================================
+//  ✅ GROUP HOME – Player-created rooms
+//  - Max 20 active rooms
+//  - Max 100 players per room
+//  - Creator sets stake + max players
+//  - Card set seeded by creator's Telegram ID
+// ================================================================
+const groupRooms = new Map();
+const GROUP_MAX_ROOMS   = 20;
+const GROUP_MAX_PLAYERS = 100;
+const GROUP_MIN_PLAYERS = 2;
+
+function makeSeededRng(seed) {
+  let s = (Number(seed) || Date.now()) % 2147483647;
+  if (s <= 0) s += 2147483646;
+  return function () {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+function generateSeededCard(rng) {
+  const columns = [
+    [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],
+    [16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],
+    [31,32,33,34,35,36,37,38,39,40,41,42,43,44,45],
+    [46,47,48,49,50,51,52,53,54,55,56,57,58,59,60],
+    [61,62,63,64,65,66,67,68,69,70,71,72,73,74,75]
+  ];
+  const card = [];
+  for (let col = 0; col < 5; col++) {
+    const colNumbers = [];
+    const available = [...columns[col]];
+    for (let row = 0; row < 5; row++) {
+      if (col === 2 && row === 2) colNumbers.push('FREE');
+      else colNumbers.push(available.splice(Math.floor(rng() * available.length), 1)[0]);
+    }
+    card.push(colNumbers);
+  }
+  const transposed = [];
+  for (let r = 0; r < 5; r++)
+    transposed.push([card[0][r], card[1][r], card[2][r], card[3][r], card[4][r]]);
+  return transposed;
+}
+
+function buildRoomCardSet(creatorId) {
+  const rng = makeSeededRng(creatorId);
+  const set = [];
+  for (let i = 0; i < 100; i++) set.push(generateSeededCard(rng));
+  return set;
+}
+
+function serializeGroupRoom(room) {
+  return {
+    id: room.id, creatorId: room.creatorId, creatorName: room.creatorName,
+    stake: room.stake, maxPlayers: room.maxPlayers,
+    playerCount: room.players.length, status: room.status,
+    prizePool: room.prizePool, lobbyEndTime: room.lobbyEndTime,
+    createdAt: room.createdAt
+  };
+}
+
+function serializeGroupRoomFull(room) {
+  return {
+    ...serializeGroupRoom(room),
+    takenNumbers: Array.from(room.takenCardNumbers),
+    calledNumbers: room.calledNumbers,
+    winningNumber: room.winningNumber,
+    players: room.players.map(p => ({
+      telegramId: p.telegramId, username: p.username, cardNumber: p.cardNumber
+    })),
+    winners: room.winners.map(w => ({
+      telegramId: w.telegramId, username: w.username, cardNumber: w.cardNumber
+    }))
+  };
+}
+
+function broadcastGroupRoomList() {
+  io.emit('groupRooms:list', Array.from(groupRooms.values()).map(serializeGroupRoom));
+}
+
+function removePlayerFromGroupRoom(roomId, telegramId) {
+  const room = groupRooms.get(roomId);
+  if (!room) return;
+  const idx = room.players.findIndex(p => p.telegramId === telegramId);
+  if (idx === -1) return;
+  const p = room.players[idx];
+  if (p.cardNumber) room.takenCardNumbers.delete(p.cardNumber);
+  room.players.splice(idx, 1);
+
+  io.to(`group_${roomId}`).emit('groupRoom:cardTaken', {
+    roomId, number: p.cardNumber,
+    takenNumbers: Array.from(room.takenCardNumbers)
+  });
+  io.to(`group_${roomId}`).emit('groupRoom:playerLeft', {
+    roomId, telegramId, playerCount: room.players.length
+  });
+
+  if (room.players.length === 0) {
+    clearInterval(room.callInterval);
+    clearTimeout(room.lobbyTimer);
+    clearTimeout(room.bingoGraceTimeout);
+    groupRooms.delete(roomId);
+    io.to(`group_${roomId}`).emit('groupRoom:closed', { roomId });
+  } else if (room.creatorId === telegramId) {
+    room.creatorId = room.players[0].telegramId;
+    room.creatorName = room.players[0].username;
+    io.to(`group_${roomId}`).emit('groupRoom:creatorChanged', {
+      roomId, creatorId: room.creatorId, creatorName: room.creatorName
+    });
+  }
+  broadcastGroupRoomList();
+  notifyAdminClients();
+}
+
+async function startGroupGame(roomId) {
+  const room = groupRooms.get(roomId);
+  if (!room || room.status !== 'lobby') return { error: 'Room not found or already started' };
+  if (room.players.length < GROUP_MIN_PLAYERS) return { error: `Need at least ${GROUP_MIN_PLAYERS} players` };
+
+  for (let i = room.players.length - 1; i >= 0; i--) {
+    const p = room.players[i];
+    const u = users[p.telegramId];
+    if (!u || u.balance < room.stake) {
+      if (p.cardNumber) room.takenCardNumbers.delete(p.cardNumber);
+      room.players.splice(i, 1);
+    }
+  }
+  if (room.players.length < GROUP_MIN_PLAYERS) {
+    return { error: 'Not enough players with sufficient balance' };
+  }
+
+  room.status = 'running';
+  room.calledNumbers = [];
+  room.winningNumber = null;
+  room.winners = [];
+
+  for (const p of room.players) {
+    const u = users[p.telegramId];
+    if (!u) continue;
+    u.balance -= room.stake;
+    await supabase.from('users').update({ balance: u.balance }).eq('telegram_id', p.telegramId);
+    const ps = await getSocketByUserId(p.telegramId);
+    if (ps) ps.emit('balanceUpdate', u.balance);
+  }
+
+  const totalFees = room.stake * room.players.length;
+  room.prizePool = room.players.length === 1 ? totalFees : 0.8 * totalFees;
+
+  io.to(`group_${roomId}`).emit('groupRoom:gameStarted', {
+    roomId, stake: room.stake, prizePool: room.prizePool,
+    playersCount: room.players.length
+  });
+  broadcastGroupRoomList();
+  notifyAdminClients();
+
+  room.callInterval = setInterval(() => {
+    if (room.status !== 'running') { clearInterval(room.callInterval); return; }
+    const available = [];
+    for (let n = 1; n <= 75; n++) if (!room.calledNumbers.includes(n)) available.push(n);
+    if (!available.length) {
+      clearInterval(room.callInterval);
+      endGroupGame(roomId);
+      return;
+    }
+    const number = available[Math.floor(Math.random() * available.length)];
+    room.calledNumbers.push(number);
+    io.to(`group_${roomId}`).emit('groupRoom:numberCalled', {
+      roomId, number, calledNumbers: room.calledNumbers
+    });
+  }, 4000);
+
+  return { ok: true };
+}
+
+function handleGroupBingoClaim(roomId, telegramId) {
+  const room = groupRooms.get(roomId);
+  if (!room || room.status !== 'running') return;
+  const player = room.players.find(p => p.telegramId === telegramId);
+  if (!player) return;
+  if (room.winners.find(w => w.telegramId === telegramId)) return;
+
+  const lastCalled = room.calledNumbers.length
+    ? room.calledNumbers[room.calledNumbers.length - 1] : null;
+  if (lastCalled === null) return;
+  if (!isBingoValidOnLastCall(player.card, player.markedNumbers, lastCalled)) {
+    getSocketByUserId(telegramId).then(ps => { if (ps) ps.emit('invalidBingo'); });
+    return;
+  }
+
+  if (room.winningNumber === null) room.winningNumber = lastCalled;
+  room.winners.push({
+    telegramId, username: player.username, isBot: false,
+    cardNumber: player.cardNumber
+  });
+
+  if (!room.bingoGraceTimeout) {
+    io.to(`group_${roomId}`).emit('groupRoom:multipleBingoPossible', {
+      roomId, message: 'Bingo claimed! Waiting for other winners...'
+    });
+    room.bingoGraceTimeout = setTimeout(() => endGroupGame(roomId), 3000);
+  }
+}
+
+async function endGroupGame(roomId) {
+  const room = groupRooms.get(roomId);
+  if (!room || room.status === 'ended') return;
+  room.status = 'ended';
+  clearInterval(room.callInterval);
+  clearTimeout(room.bingoGraceTimeout);
+  room.bingoGraceTimeout = null;
+  gameCounter++;
+
+  const totalEntryFees = room.players.length * room.stake;
+  const houseProfit = totalEntryFees - room.prizePool;
+
+  let gameRoundId = null;
+  try {
+    const { data, error } = await supabase.from('game_rounds').insert({
+      total_entry_fees: totalEntryFees, prize_pool: room.prizePool,
+      house_profit: houseProfit, stake: room.stake
+    }).select().single();
+    if (error) throw error;
+    gameRoundId = data.id;
+  } catch (err) { console.error('❌ Group game_round insert failed:', err.message); }
+
+  if (gameRoundId && houseProfit > 0) {
+    const adminGroups = {};
+    for (const player of room.players) {
+      const user = users[player.telegramId];
+      const adminId = user?.admin_id;
+      if (!adminId) continue;
+      if (!adminGroups[adminId]) adminGroups[adminId] = { adminId, totalEntryFees: 0 };
+      adminGroups[adminId].totalEntryFees += room.stake;
+    }
+    const adminCommissionFraction = parseFloat(process.env.ADMIN_COMMISSION_PERCENTAGE) || 0.40;
+    const adminShareTotal = houseProfit * adminCommissionFraction;
+    for (const [adminId, data] of Object.entries(adminGroups)) {
+      const share = totalEntryFees > 0 ? (data.totalEntryFees / totalEntryFees) * adminShareTotal : 0;
+      if (share > 0) {
+        try {
+          await supabase.from('game_admin_contributions').insert({
+            game_round_id: gameRoundId, admin_id: parseInt(adminId),
+            total_entry_fees: data.totalEntryFees, house_profit_share: share
+          });
+        } catch (err) { console.error('❌ Group admin contribution failed:', err.message); }
+      }
+    }
+  }
+
+  if (room.winners.length > 0) {
+    const prizeEach = Math.floor(room.prizePool / room.winners.length);
+    for (const w of room.winners) {
+      const user = users[w.telegramId];
+      if (user) {
+        user.balance += prizeEach;
+        await supabase.from('users').update({ balance: user.balance }).eq('telegram_id', w.telegramId);
+        const ws = await getSocketByUserId(w.telegramId);
+        if (ws) ws.emit('balanceUpdate', user.balance);
+      }
+      try {
+        const entry = recordWinnerEntry(room.stake, w, prizeEach, room.prizePool, room.winningNumber);
+        adminNamespace.emit('admin:winner', entry);
+      } catch {}
+    }
+
+    io.to(`group_${roomId}`).emit('groupRoom:gameEnded', {
+      roomId,
+      winners: room.winners.map(w => ({
+        telegramId: w.telegramId, username: w.username, cardNumber: w.cardNumber
+      })),
+      prizeEach, totalPrize: room.prizePool, winningNumber: room.winningNumber
+    });
+  } else {
+    io.to(`group_${roomId}`).emit('groupRoom:gameEnded', { roomId, noWinner: true });
+  }
+
+  setTimeout(() => {
+    const r = groupRooms.get(roomId);
+    if (!r) return;
+    r.status = 'lobby';
+    r.players = [];
+    r.takenCardNumbers.clear();
+    r.calledNumbers = [];
+    r.prizePool = 0;
+    r.winners = [];
+    r.winningNumber = null;
+    r.cardSet = buildRoomCardSet(r.creatorId);
+    broadcastGroupRoomList();
+  }, 5000);
+
+  broadcastGroupRoomList();
+  notifyAdminClients();
+}
+// ================================================================
+//  END GROUP HOME LOGIC
+// ================================================================
+
 const BOT_IDS = ['1945854','8696548'];
 const botBalances = new Map();
 BOT_IDS.forEach(id => botBalances.set(id, 1000));
@@ -1111,13 +1409,6 @@ function startCalling(stake) {
   }, 4000);
 }
 
-// ============================================================
-//  ✅ WIN CONDITION – 2 completed lines required
-//     Lines = 5 rows + 5 columns + 2 diagonals + 1 four-corners
-//     Any TWO of these complete + lastCalled ∈ one of them = win.
-// ============================================================
-const LINES_REQUIRED_TO_WIN = 2;
-
 function getLines(card) {
   const lines = [];
   for (let r = 0; r < 5; r++) lines.push([card[r][0], card[r][1], card[r][2], card[r][3], card[r][4]]);
@@ -1128,12 +1419,15 @@ function getLines(card) {
   return lines;
 }
 function isLineComplete(line, marked) { return line.every(val => val === 'FREE' || marked.includes(val)); }
-function getCompletedLines(card, marked) { return getLines(card).filter(line => isLineComplete(line, marked)); }
 function isBingoValidOnLastCall(card, marked, lastCalled) {
   if (lastCalled === null) return false;
-  const completed = getCompletedLines(card, marked);
-  if (completed.length < LINES_REQUIRED_TO_WIN) return false;
-  return completed.some(line => line.includes(lastCalled));
+  const lines = getLines(card);
+  for (const line of lines) {
+    if (!isLineComplete(line, marked)) continue;
+    if (!line.includes(lastCalled)) continue;
+    return true;
+  }
+  return false;
 }
 
 async function endGameWithWinners(stake) {
@@ -2784,6 +3078,173 @@ io.on('connection', async (socket) => {
     const u = await loadUser(socket.userId, socket.username, null, null, true);
     socket.emit('balanceUpdate', u.balance);
   });
+
+  // ===================== GROUP HOME EVENTS =====================
+  socket.on('groupRooms:list', () => {
+    socket.emit('groupRooms:list', Array.from(groupRooms.values()).map(serializeGroupRoom));
+  });
+
+  socket.on('groupRoom:create', async (payload, cb) => {
+    try {
+      if (!socket.userId) return cb?.({ error: 'Not logged in' });
+      if (groupRooms.size >= GROUP_MAX_ROOMS)
+        return cb?.({ error: `Maximum ${GROUP_MAX_ROOMS} active rooms. Wait for one to close.` });
+
+      const stakeNum = Number(payload?.stake);
+      if (!stakeNum || stakeNum < 1 || stakeNum > 100000)
+        return cb?.({ error: 'Invalid stake (1–100000 ETB)' });
+
+      const maxP = Math.min(Math.max(parseInt(payload?.maxPlayers) || 2, 2), GROUP_MAX_PLAYERS);
+
+      const room = {
+        id: `grp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        creatorId: socket.userId,
+        creatorName: socket.username,
+        stake: stakeNum,
+        maxPlayers: maxP,
+        status: 'lobby',
+        players: [{
+          telegramId: socket.userId,
+          username: socket.username,
+          card: null,
+          cardNumber: null,
+          markedNumbers: [],
+          isBot: false,
+          hasCalledBingo: false
+        }],
+        takenCardNumbers: new Set(),
+        calledNumbers: [],
+        prizePool: 0,
+        lobbyTimer: null,
+        callInterval: null,
+        lobbyEndTime: Date.now() + 45000,
+        cardSet: buildRoomCardSet(socket.userId),
+        winners: [],
+        bingoGraceTimeout: null,
+        winningNumber: null,
+        createdAt: new Date().toISOString()
+      };
+      groupRooms.set(room.id, room);
+      socket.join(`group_${room.id}`);
+
+      cb?.({ ok: true, room: serializeGroupRoomFull(room) });
+      broadcastGroupRoomList();
+      notifyAdminClients();
+    } catch (err) {
+      cb?.({ error: err.message });
+    }
+  });
+
+  socket.on('groupRoom:join', (payload, cb) => {
+    try {
+      const room = groupRooms.get(payload?.roomId);
+      if (!room) return cb?.({ error: 'Room not found' });
+      if (room.status !== 'lobby') return cb?.({ error: 'Game already started' });
+      if (room.players.length >= room.maxPlayers) return cb?.({ error: 'Room is full' });
+      if (room.players.find(p => p.telegramId === socket.userId))
+        return cb?.({ error: 'Already in room' });
+
+      room.players.push({
+        telegramId: socket.userId,
+        username: socket.username,
+        card: null,
+        cardNumber: null,
+        markedNumbers: [],
+        isBot: false,
+        hasCalledBingo: false
+      });
+      socket.join(`group_${room.id}`);
+
+      cb?.({ ok: true, room: serializeGroupRoomFull(room) });
+      io.to(`group_${room.id}`).emit('groupRoom:playerJoined', {
+        roomId: room.id,
+        player: { telegramId: socket.userId, username: socket.username },
+        playerCount: room.players.length
+      });
+      broadcastGroupRoomList();
+      notifyAdminClients();
+    } catch (err) { cb?.({ error: err.message }); }
+  });
+
+  socket.on('groupRoom:leave', (payload, cb) => {
+    try {
+      const roomId = payload?.roomId;
+      socket.leave(`group_${roomId}`);
+      removePlayerFromGroupRoom(roomId, socket.userId);
+      cb?.({ ok: true });
+    } catch (err) { cb?.({ error: err.message }); }
+  });
+
+  socket.on('groupRoom:takeCard', (payload, cb) => {
+    try {
+      const room = groupRooms.get(payload?.roomId);
+      if (!room) return cb?.({ error: 'Room not found' });
+      if (room.status !== 'lobby') return cb?.({ error: 'Game started' });
+      const num = Number(payload?.cardNumber);
+      if (!Number.isInteger(num) || num < 1 || num > 100)
+        return cb?.({ error: 'Invalid card number (1–100)' });
+      if (room.takenCardNumbers.has(num)) return cb?.({ error: 'Card already taken' });
+
+      const player = room.players.find(p => p.telegramId === socket.userId);
+      if (!player) return cb?.({ error: 'Join the room first' });
+      if (player.cardNumber) return cb?.({ error: 'You already have a card' });
+
+      player.cardNumber = num;
+      player.card = room.cardSet[num - 1];
+      player.markedNumbers = [];
+      room.takenCardNumbers.add(num);
+
+      io.to(`group_${room.id}`).emit('groupRoom:cardTaken', {
+        roomId: room.id, number: num,
+        takenNumbers: Array.from(room.takenCardNumbers)
+      });
+      cb?.({ ok: true, card: player.card, cardNumber: num });
+    } catch (err) { cb?.({ error: err.message }); }
+  });
+
+  socket.on('groupRoom:start', async (payload, cb) => {
+    try {
+      const room = groupRooms.get(payload?.roomId);
+      if (!room) return cb?.({ error: 'Room not found' });
+      if (room.creatorId !== socket.userId)
+        return cb?.({ error: 'Only the room creator can start' });
+      const result = await startGroupGame(room.id);
+      cb?.(result);
+    } catch (err) { cb?.({ error: err.message }); }
+  });
+
+  socket.on('groupRoom:markNumber', (payload, cb) => {
+    try {
+      const room = groupRooms.get(payload?.roomId);
+      if (!room || room.status !== 'running')
+        return cb?.({ error: 'Not running' });
+      const player = room.players.find(p => p.telegramId === socket.userId);
+      if (!player) return cb?.({ error: 'Not in room' });
+      const num = Number(payload?.number);
+      if (!room.calledNumbers.includes(num))
+        return cb?.({ error: 'Number not called' });
+      if (player.markedNumbers.includes(num))
+        return cb?.({ error: 'Already marked' });
+      player.markedNumbers.push(num);
+      cb?.({ ok: true });
+    } catch (err) { cb?.({ error: err.message }); }
+  });
+
+  socket.on('groupRoom:callBingo', (payload, cb) => {
+    try {
+      handleGroupBingoClaim(payload?.roomId, socket.userId);
+      cb?.({ ok: true });
+    } catch (err) { cb?.({ error: err.message }); }
+  });
+
+  socket.on('disconnect', () => {
+    for (const [roomId, room] of groupRooms.entries()) {
+      if (room.players.find(p => p.telegramId === socket.userId)) {
+        removePlayerFromGroupRoom(roomId, socket.userId);
+      }
+    }
+  });
+  // =================== END GROUP HOME EVENTS ===================
 });
 
 // ---------- Admin namespace ----------
