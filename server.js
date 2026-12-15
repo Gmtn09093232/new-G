@@ -896,13 +896,28 @@ function serializeGroupRoom(room) {
   };
 }
 
-function serializeGroupRoomFull(room) {
+function serializeGroupRoomFull(room, forUserId = null) {
   const base = serializeGroupRoom(room);
+  let myCard = null;
+  let myCardNumber = null;
+  let myMarkedNumbers = [];
+  if (forUserId) {
+    const me = room.players.find(p => p.telegramId === String(forUserId));
+    if (me) {
+      if (me.cardNumber && !me.card) me.card = room.cardSet[me.cardNumber - 1];
+      myCardNumber = me.cardNumber || null;
+      myCard = me.card || null;
+      myMarkedNumbers = me.markedNumbers || [];
+    }
+  }
   return {
     ...base,
     takenNumbers: Array.from(room.takenCardNumbers),
     calledNumbers: room.calledNumbers,
     winningNumber: room.winningNumber,
+    myCard,
+    myCardNumber,
+    myMarkedNumbers,
     players: room.players.map(p => ({
       telegramId: p.telegramId, username: p.username, cardNumber: p.cardNumber
     })),
@@ -987,6 +1002,7 @@ async function startGroupGame(roomId) {
   const removedNoCard = [];
   for (let i = room.players.length - 1; i >= 0; i--) {
     const p = room.players[i];
+    if (p.cardNumber && !p.card) p.card = room.cardSet[p.cardNumber - 1];
     if (!p.cardNumber || !p.card) {
       removedNoCard.push(p);
       room.players.splice(i, 1);
@@ -3192,6 +3208,13 @@ io.on('connection', async (socket) => {
       if (groupRooms.size >= GROUP_MAX_ROOMS)
         return cb?.({ error: `Maximum ${GROUP_MAX_ROOMS} active rooms. Wait for one to close.` });
 
+      // Leave any existing group room first
+      for (const [oldRoomId, oldRoom] of groupRooms.entries()) {
+        if (oldRoom.players.find(p => p.telegramId === socket.userId)) {
+          removePlayerFromGroupRoom(oldRoomId, socket.userId);
+        }
+      }
+
       const stakeNum = Number(payload?.stake);
       if (!stakeNum || stakeNum < 1 || stakeNum > 100000)
         return cb?.({ error: 'Invalid stake (1–100000 ETB)' });
@@ -3230,7 +3253,7 @@ io.on('connection', async (socket) => {
       socket.join(`group_${room.id}`);
       startGroupLobbyTimer(room);   // ✅ 45-second auto-start
 
-      cb?.({ ok: true, room: serializeGroupRoomFull(room) });
+      cb?.({ ok: true, room: serializeGroupRoomFull(room, socket.userId) });
       broadcastGroupRoomList();
       notifyAdminClients();
     } catch (err) {
@@ -3242,10 +3265,28 @@ io.on('connection', async (socket) => {
     try {
       const room = groupRooms.get(payload?.roomId);
       if (!room) return cb?.({ error: 'Room not found' });
+
+      // ✅ Reconnect / rejoin existing membership (refresh, network drop, etc.)
+      const existingPlayer = room.players.find(p => p.telegramId === socket.userId);
+      if (existingPlayer) {
+        socket.join(`group_${room.id}`);
+        if (existingPlayer.cardNumber && !existingPlayer.card) {
+          existingPlayer.card = room.cardSet[existingPlayer.cardNumber - 1];
+        }
+        cb?.({ ok: true, room: serializeGroupRoomFull(room, socket.userId) });
+        return;
+      }
+
       if (room.status !== 'lobby') return cb?.({ error: 'Game already started' });
       if (room.players.length >= room.maxPlayers) return cb?.({ error: 'Room is full' });
-      if (room.players.find(p => p.telegramId === socket.userId))
-        return cb?.({ error: 'Already in room' });
+
+      // Leave any other group room first
+      for (const [oldRoomId, oldRoom] of groupRooms.entries()) {
+        if (oldRoomId === room.id) continue;
+        if (oldRoom.players.find(p => p.telegramId === socket.userId)) {
+          removePlayerFromGroupRoom(oldRoomId, socket.userId);
+        }
+      }
 
       room.players.push({
         telegramId: socket.userId,
@@ -3258,7 +3299,7 @@ io.on('connection', async (socket) => {
       });
       socket.join(`group_${room.id}`);
 
-      cb?.({ ok: true, room: serializeGroupRoomFull(room) });
+      cb?.({ ok: true, room: serializeGroupRoomFull(room, socket.userId) });
       io.to(`group_${room.id}`).emit('groupRoom:playerJoined', {
         roomId: room.id,
         player: { telegramId: socket.userId, username: socket.username },
@@ -3290,16 +3331,24 @@ io.on('connection', async (socket) => {
 
       const player = room.players.find(p => p.telegramId === socket.userId);
       if (!player) return cb?.({ error: 'Join the room first' });
-      if (player.cardNumber) return cb?.({ error: 'You already have a card' });
+
+      // ✅ Allow changing card number in lobby
+      const oldNumber = player.cardNumber || null;
+      if (oldNumber) room.takenCardNumbers.delete(oldNumber);
 
       player.cardNumber = num;
       player.card = room.cardSet[num - 1];
       player.markedNumbers = [];
       room.takenCardNumbers.add(num);
 
+      const full = serializeGroupRoomFull(room, socket.userId);
       io.to(`group_${room.id}`).emit('groupRoom:cardTaken', {
-        roomId: room.id, number: num,
-        takenNumbers: Array.from(room.takenCardNumbers)
+        roomId: room.id,
+        number: num,
+        oldNumber,
+        telegramId: socket.userId,
+        takenNumbers: Array.from(room.takenCardNumbers),
+        players: full.players
       });
       cb?.({ ok: true, card: player.card, cardNumber: num });
     } catch (err) { cb?.({ error: err.message }); }
@@ -3340,15 +3389,10 @@ io.on('connection', async (socket) => {
     } catch (err) { cb?.({ error: err.message }); }
   });
 
-  socket.on('disconnect', () => {
-    for (const [roomId, room] of groupRooms.entries()) {
-      if (room.players.find(p => p.telegramId === socket.userId)) {
-        removePlayerFromGroupRoom(roomId, socket.userId);
-      }
-    }
-  });
+  // ✅ Do NOT remove players from group rooms on socket disconnect.
+  // Players stay in the room like the main stake games; reconnecting restores state.
   // =================== END GROUP HOME EVENTS ===================
-});
+  });
 
 // ---------- Admin namespace ----------
 const adminNamespace = io.of('/admin');
