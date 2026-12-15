@@ -1087,7 +1087,7 @@ function handleGroupBingoClaim(roomId, telegramId) {
 
   if (!room.bingoGraceTimeout) {
     io.to(`group_${roomId}`).emit('groupRoom:multipleBingoPossible', {
-      roomId, message: 'Bingo claimed! Waiting for other winners...'
+      roomId, message: ''
     });
     room.bingoGraceTimeout = setTimeout(() => endGroupGame(roomId), 3000);
   }
