@@ -9,7 +9,8 @@
 //             - 50 Birr Stake Added
 //             - Invalid Bingo Socket Emit Added
 //             - 2 bots only, no force win
-//             - Group Home (player-created rooms)
+//             - Group Home (player-created rooms, 45s auto-start,
+//               no charge without selected card)
 // ================================================================
 
 require('dotenv').config();
@@ -760,6 +761,32 @@ app.post('/admin/delete-user', async (req, res) => {
         if (game.status === 'running' && game.players.length === 0) { clearInterval(game.callInterval); endGameWithWinners(stake); }
       }
     }
+    // Remove from any group rooms
+    for (const [roomId, room] of groupRooms.entries()) {
+      const idx = room.players.findIndex(p => p.telegramId === strId);
+      if (idx !== -1) {
+        const p = room.players[idx];
+        if (p.cardNumber) room.takenCardNumbers.delete(p.cardNumber);
+        room.players.splice(idx, 1);
+        io.to(`group_${roomId}`).emit('groupRoom:playerLeft', {
+          roomId, telegramId: strId, playerCount: room.players.length
+        });
+        if (room.players.length === 0) {
+          clearInterval(room.callInterval);
+          clearTimeout(room.lobbyTimer);
+          clearTimeout(room.bingoGraceTimeout);
+          groupRooms.delete(roomId);
+          io.to(`group_${roomId}`).emit('groupRoom:closed', { roomId });
+        } else if (room.creatorId === strId) {
+          room.creatorId = room.players[0].telegramId;
+          room.creatorName = room.players[0].username;
+          io.to(`group_${roomId}`).emit('groupRoom:creatorChanged', {
+            roomId, creatorId: room.creatorId, creatorName: room.creatorName
+          });
+        }
+      }
+    }
+    broadcastGroupRoomList();
     delete users[strId];
     Audit.adminAction('ADMIN_DELETE_USER', 'admin', req.ip, { targetUserId: strId });
     res.json({ success: true, message: `User ${strId} deleted` });
@@ -807,13 +834,13 @@ const games = { 10: createGameState(10), 20: createGameState(20), 30: createGame
 //  ✅ GROUP HOME – Player-created rooms
 //  - Max 20 active rooms
 //  - Max 100 players per room
-//  - Creator sets stake + max players
-//  - Card set seeded by creator's Telegram ID
+//  - Auto-start after 45s lobby countdown
+//  - Players without a selected card are NOT charged
 // ================================================================
 const groupRooms = new Map();
 const GROUP_MAX_ROOMS   = 20;
 const GROUP_MAX_PLAYERS = 100;
-const GROUP_MIN_PLAYERS = 2;
+const GROUP_LOBBY_MS    = 45000;
 
 function makeSeededRng(seed) {
   let s = (Number(seed) || Date.now()) % 2147483647;
@@ -856,18 +883,23 @@ function buildRoomCardSet(creatorId) {
 }
 
 function serializeGroupRoom(room) {
+  const startsIn = room.status === 'lobby'
+    ? Math.max(0, Math.ceil((room.lobbyEndTime - Date.now()) / 1000))
+    : 0;
   return {
     id: room.id, creatorId: room.creatorId, creatorName: room.creatorName,
     stake: room.stake, maxPlayers: room.maxPlayers,
     playerCount: room.players.length, status: room.status,
     prizePool: room.prizePool, lobbyEndTime: room.lobbyEndTime,
+    startsIn,
     createdAt: room.createdAt
   };
 }
 
 function serializeGroupRoomFull(room) {
+  const base = serializeGroupRoom(room);
   return {
-    ...serializeGroupRoom(room),
+    ...base,
     takenNumbers: Array.from(room.takenCardNumbers),
     calledNumbers: room.calledNumbers,
     winningNumber: room.winningNumber,
@@ -882,6 +914,33 @@ function serializeGroupRoomFull(room) {
 
 function broadcastGroupRoomList() {
   io.emit('groupRooms:list', Array.from(groupRooms.values()).map(serializeGroupRoom));
+}
+
+function startGroupLobbyTimer(room) {
+  clearTimeout(room.lobbyTimer);
+  room.lobbyTimer = setTimeout(() => startGroupGame(room.id), GROUP_LOBBY_MS);
+}
+
+function resetGroupRoomToLobby(roomId) {
+  const r = groupRooms.get(roomId);
+  if (!r) return;
+  clearInterval(r.callInterval);
+  clearTimeout(r.bingoGraceTimeout);
+  r.status = 'lobby';
+  r.players = [];
+  r.takenCardNumbers.clear();
+  r.calledNumbers = [];
+  r.prizePool = 0;
+  r.winners = [];
+  r.winningNumber = null;
+  r.lobbyEndTime = Date.now() + GROUP_LOBBY_MS;
+  r.cardSet = buildRoomCardSet(r.creatorId);
+  startGroupLobbyTimer(r);
+  broadcastGroupRoomList();
+  io.to(`group_${roomId}`).emit('groupRoom:lobbyReset', {
+    roomId, startsIn: 45, lobbyEndTime: r.lobbyEndTime
+  });
+  notifyAdminClients();
 }
 
 function removePlayerFromGroupRoom(roomId, telegramId) {
@@ -921,8 +980,25 @@ function removePlayerFromGroupRoom(roomId, telegramId) {
 async function startGroupGame(roomId) {
   const room = groupRooms.get(roomId);
   if (!room || room.status !== 'lobby') return { error: 'Room not found or already started' };
-  if (room.players.length < GROUP_MIN_PLAYERS) return { error: `Need at least ${GROUP_MIN_PLAYERS} players` };
 
+  clearTimeout(room.lobbyTimer);
+
+  // ✅ Remove players who did NOT select a Bingo card — they must NOT be charged
+  const removedNoCard = [];
+  for (let i = room.players.length - 1; i >= 0; i--) {
+    const p = room.players[i];
+    if (!p.cardNumber || !p.card) {
+      removedNoCard.push(p);
+      room.players.splice(i, 1);
+    }
+  }
+  for (const p of removedNoCard) {
+    getSocketByUserId(p.telegramId).then(ps => {
+      if (ps) ps.emit('groupRoom:removedNoCard', { roomId });
+    });
+  }
+
+  // Remove players with insufficient balance
   for (let i = room.players.length - 1; i >= 0; i--) {
     const p = room.players[i];
     const u = users[p.telegramId];
@@ -931,8 +1007,17 @@ async function startGroupGame(roomId) {
       room.players.splice(i, 1);
     }
   }
-  if (room.players.length < GROUP_MIN_PLAYERS) {
-    return { error: 'Not enough players with sufficient balance' };
+
+  if (room.players.length === 0) {
+    // No valid carded players — reset lobby without charging anyone
+    room.status = 'lobby';
+    room.lobbyEndTime = Date.now() + GROUP_LOBBY_MS;
+    startGroupLobbyTimer(room);
+    broadcastGroupRoomList();
+    io.to(`group_${roomId}`).emit('groupRoom:lobbyReset', {
+      roomId, startsIn: 45, lobbyEndTime: room.lobbyEndTime
+    });
+    return { error: 'No players with selected cards' };
   }
 
   room.status = 'running';
@@ -940,6 +1025,7 @@ async function startGroupGame(roomId) {
   room.winningNumber = null;
   room.winners = [];
 
+  // ✅ Charge ONLY the remaining carded players
   for (const p of room.players) {
     const u = users[p.telegramId];
     if (!u) continue;
@@ -1080,19 +1166,8 @@ async function endGroupGame(roomId) {
     io.to(`group_${roomId}`).emit('groupRoom:gameEnded', { roomId, noWinner: true });
   }
 
-  setTimeout(() => {
-    const r = groupRooms.get(roomId);
-    if (!r) return;
-    r.status = 'lobby';
-    r.players = [];
-    r.takenCardNumbers.clear();
-    r.calledNumbers = [];
-    r.prizePool = 0;
-    r.winners = [];
-    r.winningNumber = null;
-    r.cardSet = buildRoomCardSet(r.creatorId);
-    broadcastGroupRoomList();
-  }, 5000);
+  // Reset room back to lobby after 5s and restart 45s timer
+  setTimeout(() => resetGroupRoomToLobby(roomId), 5000);
 
   broadcastGroupRoomList();
   notifyAdminClients();
@@ -2641,6 +2716,33 @@ app.delete('/super-admin/delete-player', async (req, res) => {
       }
     }
 
+    // Remove from group rooms
+    for (const [roomId, room] of groupRooms.entries()) {
+      const idx = room.players.findIndex(p => p.telegramId === String(telegramId));
+      if (idx !== -1) {
+        const p = room.players[idx];
+        if (p.cardNumber) room.takenCardNumbers.delete(p.cardNumber);
+        room.players.splice(idx, 1);
+        io.to(`group_${roomId}`).emit('groupRoom:playerLeft', {
+          roomId, telegramId: String(telegramId), playerCount: room.players.length
+        });
+        if (room.players.length === 0) {
+          clearInterval(room.callInterval);
+          clearTimeout(room.lobbyTimer);
+          clearTimeout(room.bingoGraceTimeout);
+          groupRooms.delete(roomId);
+          io.to(`group_${roomId}`).emit('groupRoom:closed', { roomId });
+        } else if (room.creatorId === String(telegramId)) {
+          room.creatorId = room.players[0].telegramId;
+          room.creatorName = room.players[0].username;
+          io.to(`group_${roomId}`).emit('groupRoom:creatorChanged', {
+            roomId, creatorId: room.creatorId, creatorName: room.creatorName
+          });
+        }
+      }
+    }
+    broadcastGroupRoomList();
+
     await Audit.adminAction('SUPER_ADMIN_DELETE_PLAYER', auth.adminId || 'secret', req.ip, { targetUserId: telegramId, username: user.username, adminId: user.admin_id });
     res.json({ success: true, message: `Player ${telegramId} deleted successfully` });
   } catch (err) { res.status(500).json({ success: false, error: err.message }); }
@@ -3117,7 +3219,7 @@ io.on('connection', async (socket) => {
         prizePool: 0,
         lobbyTimer: null,
         callInterval: null,
-        lobbyEndTime: Date.now() + 45000,
+        lobbyEndTime: Date.now() + GROUP_LOBBY_MS,
         cardSet: buildRoomCardSet(socket.userId),
         winners: [],
         bingoGraceTimeout: null,
@@ -3126,6 +3228,7 @@ io.on('connection', async (socket) => {
       };
       groupRooms.set(room.id, room);
       socket.join(`group_${room.id}`);
+      startGroupLobbyTimer(room);   // ✅ 45-second auto-start
 
       cb?.({ ok: true, room: serializeGroupRoomFull(room) });
       broadcastGroupRoomList();
