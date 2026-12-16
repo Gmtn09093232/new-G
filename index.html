@@ -1809,6 +1809,12 @@ function goBack() {
 /* ============================================================
    ✅ GROUP HOME — state, socket, UI
    ============================================================ */
+const GR_ROOM_STORAGE_KEY = 'dot_bingo_group_room_id';
+
+function clearGroupRoomLocal() {
+    try { localStorage.removeItem(GR_ROOM_STORAGE_KEY); } catch {}
+}
+
 const groupState = {
     rooms: [],
     currentRoom: null,
@@ -1824,7 +1830,7 @@ const groupState = {
 };
 
 let groupLobbyTimerInterval = null;
-let groupReturnMode = false;   // true when user navigated to History/Wallet/Profile from group room
+let groupReturnMode = false;
 
 function stopGroupLobbyTimer() {
     if (groupLobbyTimerInterval) {
@@ -1854,16 +1860,53 @@ function startGroupLobbyTimer(seconds) {
     }, 1000);
 }
 
-/* ---- Group socket handlers ---- */
+function recomputeGroupDisplayTaken() {
+    const disp = new Set(groupState.serverTaken);
+    if (groupState.selectedCard !== null) disp.delete(groupState.selectedCard);
+    groupState.displayTaken = disp;
+    scheduleGroupGridPaint();
+}
+
+function ensureGroupSocket() {
+    if (socket && socket.groupHandlersAttached) return socket;
+    if (socket) { try { socket.disconnect(); } catch {} socket = null; }
+    socket = io();
+    socket.groupHandlersAttached = true;
+    setupGroupSocketHandlers();
+    return socket;
+}
+
+function restoreGroupRoom(roomId) {
+    ensureGroupSocket();
+    disconnectStakeSocket();
+
+    const doJoin = () => {
+        socket.emit('groupRoom:join', { roomId }, (res) => {
+            if (res.error) {
+                clearGroupRoomLocal();
+                groupState.currentRoom = null;
+                switchPage('groupHomePage');
+                if (socket.connected) socket.emit('groupRooms:list');
+                return;
+            }
+            enterGroupRoom(res.room);
+        });
+    };
+
+    if (socket.connected) doJoin();
+    else {
+        socket.once('connect', doJoin);
+        if (!socket.connecting) doJoin();
+    }
+}
+
 function setupGroupSocketHandlers() {
     if (!socket) return;
 
-    // Common handlers
     socket.on('balanceUpdate', syncBalance);
     socket.on('depositStatus',  d => toast(d.status === 'approved' ? `Deposit +${d.amount} ETB approved!` : 'Deposit rejected.', d.status === 'approved' ? 'success' : 'error'));
     socket.on('withdrawStatus', d => toast(d.status === 'approved' ? `Withdrawal -${d.amount} ETB processed.` : 'Withdrawal rejected.', d.status === 'approved' ? 'success' : 'error'));
 
-    // Group room list broadcast
     socket.on('groupRooms:list', rooms => {
         groupState.rooms = rooms || [];
         renderGroupRoomList();
@@ -1899,12 +1942,10 @@ function setupGroupSocketHandlers() {
 
     socket.on('groupRoom:cardTaken', d => {
         if (!groupState.currentRoom || d.roomId !== groupState.currentRoom.id) return;
+        if (d.players) groupState.currentRoom.players = d.players;
         groupState.takenNumbers = new Set(d.takenNumbers || []);
         groupState.serverTaken = new Set(d.takenNumbers || []);
-        const disp = new Set(d.takenNumbers || []);
-        if (groupState.selectedCard !== null) disp.delete(groupState.selectedCard);
-        groupState.displayTaken = disp;
-        scheduleGroupGridPaint();
+        recomputeGroupDisplayTaken();
         updateGroupRoomUI();
     });
 
@@ -1936,8 +1977,17 @@ function setupGroupSocketHandlers() {
         toast(d.message || 'Bingo claimed!', 'info');
     });
 
-    socket.on('groupRoom:removedNoCard', () => {
+    socket.on('groupRoom:removedNoCard', d => {
         toast('You were not charged because you did not select a Bingo card.', 'info');
+        stopGroupLobbyTimer();
+        clearGroupRoomLocal();
+        groupState.currentRoom = null;
+        groupState.userCard = [];
+        groupState.markedNumbers = new Set();
+        groupState.selectedCard = null;
+        groupState.isGameActive = false;
+        switchPage('groupHomePage');
+        socket.emit('groupRooms:list');
     });
 
     socket.on('groupRoom:lobbyReset', d => {
@@ -1959,10 +2009,20 @@ function setupGroupSocketHandlers() {
         scheduleGroupGridPaint();
         startGroupLobbyTimer(d.startsIn || 45);
         updateGroupRoomUI();
+
+        // ✅ Rejoin the fresh lobby automatically so the player is back in the players list
+        setTimeout(() => {
+            if (!socket || !groupState.currentRoom || groupState.currentRoom.id !== d.roomId) return;
+            socket.emit('groupRoom:join', { roomId: d.roomId }, (res) => {
+                if (res.error) return;
+                enterGroupRoom(res.room);
+            });
+        }, 400);
     });
 
     socket.on('groupRoom:gameEnded', d => {
         if (!groupState.currentRoom || d.roomId !== groupState.currentRoom.id) return;
+        groupState.isGameActive = false;
         handleGroupGameEnded(d);
     });
 
@@ -1970,6 +2030,7 @@ function setupGroupSocketHandlers() {
         if (!groupState.currentRoom || d.roomId !== groupState.currentRoom.id) return;
         toast('Room closed.', 'info');
         stopGroupLobbyTimer();
+        clearGroupRoomLocal();
         groupState.currentRoom = null;
         switchPage('groupHomePage');
         socket.emit('groupRooms:list');
@@ -1987,144 +2048,58 @@ function setupGroupSocketHandlers() {
 }
 
 /* ---- Open / close group home ---- */
-function openGroupHome() {
-    if (!authUserId) return toast('Please wait for authentication', 'info');
-
-    if (!socket) {
-        socket = io();
-        setupGroupSocketHandlers();
-        socket.on('connect', () => {
-            socket.emit('groupRooms:list');
-        });
-    } else {
-        socket.emit('groupRooms:list');
-    }
-
-    switchPage('groupHomePage');
-    disconnectStakeSocket();
-}
-
-function closeGroupHome() {
-    stopGroupLobbyTimer();
-    socket?.disconnect();
-    socket = null;
-    groupState.currentRoom = null;
-    groupState.rooms = [];
-    switchPage('stakePage');
-    connectStakeSocket();
-}
-
-/* ---- Render room list ---- */
-function renderGroupRoomList() {
-    const countEl = $('grRoomCount');
-    const listEl = $('grRoomList');
-    if (!countEl || !listEl) return;
-
-    const rooms = groupState.rooms || [];
-    countEl.innerText = rooms.length;
-
-    if (!rooms.length) {
-        listEl.innerHTML = '<div class="empty-state">No active rooms. Create the first one!</div>';
-        return;
-    }
-
-    listEl.innerHTML = rooms.map(r => {
-        const statusClass = r.status === 'lobby' ? 'lobby' : r.status === 'running' ? 'running' : 'ended';
-        const statusText = r.status === 'lobby'
-            ? `LOBBY${r.startsIn ? ' · ' + r.startsIn + 's' : ''}`
-            : r.status === 'running' ? 'IN PROGRESS' : 'ENDED';
-        const canJoin = r.status === 'lobby' && r.playerCount < r.maxPlayers;
-        return `
-            <div class="gr-room-card ${statusClass}">
-                <div class="room-info">
-                    <div class="room-title">${escapeHtml(r.creatorName)}'s Room</div>
-                    <div class="room-meta">Stake: ${r.stake} ETB · Players: ${r.playerCount}/${r.maxPlayers}</div>
-                    <div class="room-status ${statusClass}">${statusText}</div>
-                </div>
-                ${canJoin
-                    ? `<button class="join-btn" data-room-join="${r.id}">Join</button>`
-                    : `<span style="color:#8b95a3; font-size:12px;">${r.status === 'running' ? 'Playing' : r.playerCount >= r.maxPlayers ? 'Full' : '—'}</span>`}
-            </div>
-        `;
-    }).join('');
-
-    // Attach join button handlers
-    listEl.querySelectorAll('[data-room-join]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const roomId = btn.dataset.roomJoin;
-            joinGroupRoom(roomId);
-        });
-    });
-}
-
-function escapeHtml(s) {
-    if (!s) return '';
-    return String(s).replace(/[&<>"']/g, c => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[c]));
-}
-
-/* ---- Create / join / leave ---- */
-function createGroupRoom() {
-    if (!socket) return toast('Not connected', 'error');
-    const stake = Number($('grCreateStake').value);
-    const maxPlayers = Number($('grCreateMaxPlayers').value);
-
-    if (!stake || stake < 1) return toast('Enter a valid stake (min 1 ETB)', 'error');
-    if (!maxPlayers || maxPlayers < 2) return toast('Enter max players (min 2)', 'error');
-    if (maxPlayers > 100) return toast('Max players is 100', 'error');
-
-    socket.emit('groupRoom:create', { stake, maxPlayers }, (res) => {
-        if (res.error) return toast(res.error, 'error');
-        $('grCreateStake').value = '';
-        $('grCreateMaxPlayers').value = '';
-        enterGroupRoom(res.room);
-    });
-}
-
-function joinGroupRoom(roomId) {
-    if (!socket) return toast('Not connected', 'error');
-    socket.emit('groupRoom:join', { roomId }, (res) => {
-        if (res.error) return toast(res.error, 'error');
-        enterGroupRoom(res.room);
-    });
-}
-
 function enterGroupRoom(room) {
+    if (!room) return;
+    localStorage.setItem(GR_ROOM_STORAGE_KEY, room.id);
+    disconnectStakeSocket();
+
     groupState.currentRoom = room;
     groupState.isCreator = (room.creatorId === authUserId);
-    groupState.selectedCard = null;
+
+    const me = (room.players || []).find(p => p.telegramId === authUserId);
+    groupState.selectedCard = room.myCardNumber ?? (me ? me.cardNumber : null) ?? null;
+    groupState.userCard = room.myCard || [];
+    groupState.markedNumbers = new Set(room.myMarkedNumbers || []);
     groupState.takenNumbers = new Set(room.takenNumbers || []);
     groupState.serverTaken = new Set(room.takenNumbers || []);
-    groupState.displayTaken = new Set(room.takenNumbers || []);
     groupState.calledNumbers = room.calledNumbers || [];
-    groupState.markedNumbers = new Set();
-    groupState.userCard = [];
-    groupState.isGameActive = false;
+    groupState.isGameActive = room.status === 'running';
 
-    // Restore the player's own card number if they already had one
-    const me = (room.players || []).find(p => p.telegramId === authUserId);
-    if (me && me.cardNumber) {
-        groupState.selectedCard = me.cardNumber;
-        $('grSelectedNumber').textContent = me.cardNumber;
-    } else {
-        $('grSelectedNumber').textContent = '-';
-    }
+    recomputeGroupDisplayTaken();
+    $('grSelectedNumber').textContent = groupState.selectedCard ?? '-';
 
     switchPage('groupRoomPage');
-    showGroupLobbyView();
     buildGroupGridOnce();
     scheduleGroupGridPaint();
 
-    if (room.status === 'lobby') {
-        const secs = room.startsIn ?? Math.max(0, Math.ceil(((room.lobbyEndTime || Date.now() + 45000) - Date.now()) / 1000));
-        startGroupLobbyTimer(secs);
-    } else {
+    if (room.status === 'running') {
         stopGroupLobbyTimer();
+        showGroupGameView();
+        if ($('grPrizePool')) $('grPrizePool').textContent = (room.prizePool || 0) + ' ETB';
+        const calls = room.calledNumbers || [];
+        if (calls.length) {
+            $('grCurrentCall').innerText = formatCall(calls[calls.length - 1]);
+            const hist = calls.slice(0, -1);
+            $('grCalledList').innerText = 'Called: ' + (hist.length ? hist.map(formatCall).join(', ') : '—');
+        } else {
+            $('grCurrentCall').innerText = '--';
+            $('grCalledList').innerText = 'Called: —';
+        }
+        renderGroupCard(groupState.userCard, 'grGameCard', true);
+    } else {
+        showGroupLobbyView();
+        renderGroupCard(groupState.userCard, 'grLobbyCardPreview', false);
+        if (room.status === 'lobby') {
+            const secs = room.startsIn ?? Math.max(0, Math.ceil(((room.lobbyEndTime || Date.now() + 45000) - Date.now()) / 1000));
+            startGroupLobbyTimer(secs);
+        } else {
+            stopGroupLobbyTimer();
+        }
     }
+
+    updateGroupRoomUI();
 }
 
-/* ---- Leave room ---- */
 function leaveGroupRoom() {
     if (!groupState.currentRoom || !socket) {
         switchPage('groupHomePage');
@@ -2133,16 +2108,16 @@ function leaveGroupRoom() {
     stopGroupLobbyTimer();
     const roomId = groupState.currentRoom.id;
     socket.emit('groupRoom:leave', { roomId }, () => {
+        clearGroupRoomLocal();
         groupState.currentRoom = null;
         groupState.userCard = [];
         groupState.markedNumbers = new Set();
         groupState.selectedCard = null;
         groupState.isGameActive = false;
         switchPage('groupHomePage');
-        socket.emit('groupRooms:list');
+        if (socket.connected) socket.emit('groupRooms:list');
     });
 }
-
 /* ---- Group views ---- */
 function showGroupLobbyView() {
     $('grLobbyView')?.classList.remove('hidden');
@@ -2327,7 +2302,85 @@ function renderGroupCard(card, containerId, clickable) {
         if (td.classList.contains('marked') !== on) td.classList.toggle('marked', on);
     }
 }
+function renderGroupRoomList() {
+    const countEl = $('grRoomCount');
+    const listEl = $('grRoomList');
+    if (!countEl || !listEl) return;
 
+    const rooms = groupState.rooms || [];
+    countEl.innerText = rooms.length;
+
+    if (!rooms.length) {
+        listEl.innerHTML = '<div class="empty-state">No active rooms. Create the first one!</div>';
+        return;
+    }
+
+    const savedRoomId = localStorage.getItem(GR_ROOM_STORAGE_KEY);
+
+    listEl.innerHTML = rooms.map(r => {
+        const statusClass = r.status === 'lobby' ? 'lobby' : r.status === 'running' ? 'running' : 'ended';
+        const statusText = r.status === 'lobby'
+            ? `LOBBY${r.startsIn ? ' · ' + r.startsIn + 's' : ''}`
+            : r.status === 'running' ? 'IN PROGRESS' : 'ENDED';
+
+        const isMember = (r.playerIds || []).includes(authUserId)
+                      || r.creatorId === authUserId
+                      || savedRoomId === r.id;
+
+        let actionHtml = '';
+        if (r.status === 'lobby' && r.playerCount < r.maxPlayers) {
+            actionHtml = `<button class="join-btn" data-room-join="${r.id}">Join</button>`;
+        } else if (isMember && r.status !== 'ended') {
+            // ✅ Allow re-entering an in-progress room if player is already in it
+            actionHtml = `<button class="join-btn" data-room-join="${r.id}">Rejoin</button>`;
+        } else if (r.status === 'running') {
+            actionHtml = `<span style="color:#8b95a3; font-size:12px;">Playing</span>`;
+        } else {
+            actionHtml = `<span style="color:#8b95a3; font-size:12px;">Full</span>`;
+        }
+
+        return `
+            <div class="gr-room-card ${statusClass}">
+                <div class="room-info">
+                    <div class="room-title">${escapeHtml(r.creatorName)}'s Room</div>
+                    <div class="room-meta">Stake: ${r.stake} ETB · Players: ${r.playerCount}/${r.maxPlayers}</div>
+                    <div class="room-status ${statusClass}">${statusText}</div>
+                </div>
+                ${actionHtml}
+            </div>
+        `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-room-join]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const roomId = btn.dataset.roomJoin;
+            joinGroupRoom(roomId);
+        });
+    });
+}
+
+function createGroupRoom() {
+    ensureGroupSocket();
+    if (!socket) return toast('Not connected', 'error');
+    const stake = Number($('grCreateStake').value);
+    const maxPlayers = Number($('grCreateMaxPlayers').value);
+
+    if (!stake || stake < 1) return toast('Enter a valid stake (min 1 ETB)', 'error');
+    if (!maxPlayers || maxPlayers < 2) return toast('Enter max players (min 2)', 'error');
+    if (maxPlayers > 100) return toast('Max players is 100', 'error');
+
+    socket.emit('groupRoom:create', { stake, maxPlayers }, (res) => {
+        if (res.error) {
+            toast(res.error, 'error');
+            // ✅ If player already owns a room, take them into it
+            if (res.roomId) restoreGroupRoom(res.roomId);
+            return;
+        }
+        $('grCreateStake').value = '';
+        $('grCreateMaxPlayers').value = '';
+        enterGroupRoom(res.room);
+    });
+}
 /* ---- Group game end ---- */
 function handleGroupGameEnded(d) {
     if (d.noWinner) {
@@ -2429,15 +2482,15 @@ function takeGroupCard(num) {
         if (res.error) return toast(res.error, 'error');
         groupState.userCard = res.card;
         groupState.selectedCard = res.cardNumber;
+        groupState.markedNumbers = new Set();
         $('grSelectedNumber').textContent = num;
-        renderGroupCard(res.card, 'grLobbyCardPreview', false);
-        // Update the player's cardNumber in the room list
         const me = groupState.currentRoom.players.find(p => p.telegramId === authUserId);
         if (me) me.cardNumber = num;
+        recomputeGroupDisplayTaken();
+        renderGroupCard(res.card, 'grLobbyCardPreview', false);
         updateGroupRoomUI();
     });
 }
-
 $('grBingoBtn').addEventListener('click', () => {
     if (!socket || !groupState.currentRoom || !groupState.isGameActive) return;
     socket.emit('groupRoom:callBingo', { roomId: groupState.currentRoom.id }, (res) => {
@@ -2588,8 +2641,11 @@ async function init() {
     await authenticate();
     await fetchInvite();
 
+     const savedGroupRoomId = localStorage.getItem(GR_ROOM_STORAGE_KEY);
     const saved = parseInt(localStorage.getItem('dot_bingo_stake'), 10);
-    if ([10, 20, 30, 50].includes(saved)) {
+    if (savedGroupRoomId) {
+        setTimeout(() => restoreGroupRoom(savedGroupRoomId), 400);
+    } else if ([10, 20, 30, 50].includes(saved)) {
         setTimeout(() => connectToGame(saved), 500);
     }
 }
