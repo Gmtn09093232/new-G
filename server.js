@@ -892,6 +892,7 @@ function serializeGroupRoom(room) {
     playerCount: room.players.length, status: room.status,
     prizePool: room.prizePool, lobbyEndTime: room.lobbyEndTime,
     startsIn,
+    playerIds: room.players.map(p => p.telegramId),
     createdAt: room.createdAt
   };
 }
@@ -3202,13 +3203,23 @@ io.on('connection', async (socket) => {
     socket.emit('groupRooms:list', Array.from(groupRooms.values()).map(serializeGroupRoom));
   });
 
-  socket.on('groupRoom:create', async (payload, cb) => {
+   socket.on('groupRoom:create', async (payload, cb) => {
     try {
       if (!socket.userId) return cb?.({ error: 'Not logged in' });
       if (groupRooms.size >= GROUP_MAX_ROOMS)
         return cb?.({ error: `Maximum ${GROUP_MAX_ROOMS} active rooms. Wait for one to close.` });
 
-      // Leave any existing group room first
+      // ✅ One player can create only one active room
+      const existingOwned = Array.from(groupRooms.values())
+        .find(r => r.creatorId === socket.userId);
+      if (existingOwned) {
+        return cb?.({
+          error: 'You can only create one room at a time.',
+          roomId: existingOwned.id
+        });
+      }
+
+      // Leave any existing group room (as a member) first
       for (const [oldRoomId, oldRoom] of groupRooms.entries()) {
         if (oldRoom.players.find(p => p.telegramId === socket.userId)) {
           removePlayerFromGroupRoom(oldRoomId, socket.userId);
