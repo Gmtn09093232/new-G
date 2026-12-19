@@ -4,11 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b1017">
-<title>Telegram Bingo</title>
+<title>Telegram Bingo — Live Control</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{background:#0b1017;color:#f8fafc;font:14px/1.45 Arial,Helvetica,sans-serif;display:flex;justify-content:center;min-height:100vh}
-#app{width:100%;max-width:430px;background:#111827;display:flex;flex-direction:column;min-height:100vh;border:1px solid #1e293b}
+#app{width:100%;max-width:460px;background:#111827;display:flex;flex-direction:column;min-height:100vh;border:1px solid #1e293b}
 header{padding:16px 16px 10px}
 h1{font-size:1.05rem;font-weight:bold;letter-spacing:-.2px}
 header p{font-size:.72rem;color:#94a3b8;font-weight:500}
@@ -23,6 +23,8 @@ main{flex:1;padding:0 16px 92px}
 .mut{font-size:.72rem;color:#94a3b8;font-weight:bold}
 .tag{display:inline-block;margin-top:5px;background:#1e293b;color:#4ade80;font-size:.62rem;font-weight:bold;padding:3px 9px;text-transform:uppercase;letter-spacing:.5px;border:1px solid #1e293b}
 .tag.gold{color:#facc15}
+.tag.red{color:#f87171}
+.tag.blue{color:#60a5fa}
 ul{list-style:none}
 .row{display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid #1e293b;cursor:pointer}
 .row:last-child{border-bottom:0}
@@ -37,6 +39,7 @@ ul{list-style:none}
 .badge.g{color:#4ade80}
 .badge.z{color:#94a3b8}
 .badge.y{color:#facc15}
+.badge.bot{color:#c084fc;border-color:#581c87}
 .empty{padding:34px 0;text-align:center;color:#64748b;font-size:.82rem}
 .card{background:#1f2937;border:1px solid #1e293b;padding:18px;margin-bottom:18px}
 .card .v{display:block;font-size:1.6rem;font-weight:bold;letter-spacing:-.5px;margin:2px 0}
@@ -47,7 +50,7 @@ ul{list-style:none}
 .dl span{font-size:.75rem;color:#94a3b8}
 .dl b{font-size:.9rem;font-weight:bold;text-align:right;word-break:break-word}
 .back{background:none;border:1px solid #1e293b;color:#94a3b8;font:bold .85rem Arial,sans-serif;padding:6px 12px;margin-bottom:10px;cursor:pointer}
-nav{position:fixed;bottom:0;left:0;right:0;margin:0 auto;max-width:430px;background:#111827;border-top:1px solid #1e293b;display:flex;padding:8px 8px 14px}
+nav{position:fixed;bottom:0;left:0;right:0;margin:0 auto;max-width:460px;background:#111827;border-top:1px solid #1e293b;display:flex;padding:8px 8px 14px;z-index:100}
 nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;background:none;border:0;color:#94a3b8;font:bold .68rem Arial,sans-serif;padding:6px 0;cursor:pointer}
 nav button.on{background:#1e3a8a;color:#3b82f6}
 .hide{display:none!important}
@@ -106,13 +109,63 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
 .btn-cancel:hover{background:#334155;color:#fff}
 .btn-confirm{background:#3b82f6;color:#fff}
 .btn-confirm:hover{background:#2563eb}
+
+/* ---- Live Control ---- */
+.live-status-card{background:#1f2937;border:1px solid #1e293b;padding:14px;margin-bottom:12px}
+.live-status-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.live-stat{background:#111827;border:1px solid #1e293b;padding:8px 10px}
+.live-stat span{display:block;font-size:.62rem;color:#94a3b8;font-weight:bold;text-transform:uppercase;letter-spacing:.4px}
+.live-stat b{display:block;font-size:.95rem;color:#f8fafc;margin-top:2px}
+.live-stat b.green{color:#4ade80}
+.live-stat b.gold{color:#facc15}
+.live-stat b.blue{color:#60a5fa}
+
+.called-strip{display:flex;gap:5px;overflow-x:auto;padding:8px 0;margin-bottom:10px;min-height:42px;align-items:center}
+.called-chip{flex:none;width:32px;height:32px;border-radius:50%;background:#1e293b;border:1px solid #334155;display:flex;align-items:center;justify-content:center;font:bold .78rem Arial,sans-serif;color:#facc15}
+.called-chip.latest{background:#1e3a8a;border-color:#3b82f6;color:#fff;box-shadow:0 0 0 2px rgba(59,130,246,.35)}
+.called-empty{font-size:.75rem;color:#64748b;font-weight:bold}
+
+.ctrl-panel{background:#1f2937;border:1px solid #1e293b;padding:12px;margin-bottom:14px;display:flex;flex-direction:column;gap:8px}
+.ctrl-title{font-size:.72rem;font-weight:bold;color:#94a3b8;text-transform:uppercase;letter-spacing:.5px}
+.ctrl-row{display:flex;gap:6px;flex-wrap:wrap}
+.ctrl-btn{flex:1;min-width:84px;padding:8px 6px;border:1px solid #334155;background:#111827;color:#f8fafc;font:bold .72rem Arial,sans-serif;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px}
+.ctrl-btn:hover{background:#1e293b}
+.ctrl-btn.green{border-color:#065f46;color:#4ade80}
+.ctrl-btn.green:hover{background:#064e3b}
+.ctrl-btn.red{border-color:#7f1d1d;color:#f87171}
+.ctrl-btn.red:hover{background:#7f1d1d}
+.ctrl-btn.blue{border-color:#1e40af;color:#60a5fa}
+.ctrl-btn.blue:hover{background:#1e3a8a}
+.ctrl-btn.gold{border-color:#713f12;color:#facc15}
+.ctrl-btn.gold:hover{background:#713f12}
+.ctrl-btn:disabled{opacity:.45;cursor:not-allowed}
+
+.ctrl-inline{display:flex;gap:6px;align-items:center}
+.ctrl-inline input{flex:1;padding:8px 10px;background:#0f1419;border:1px solid #1e293b;color:#f8fafc;font:13px Arial,sans-serif;outline:none;min-width:0}
+.ctrl-inline input:focus{border-color:#3b82f6}
+
+.live-player-row{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid #1e293b;cursor:pointer}
+.live-player-row:last-child{border-bottom:0}
+.live-actions{display:flex;gap:4px;flex:none}
+.live-btn{padding:5px 7px;border:1px solid #1e293b;background:#1e293b;font:bold .66rem Arial,sans-serif;cursor:pointer;color:#94a3b8}
+.live-btn:hover{background:#334155;color:#fff}
+.live-btn.win{color:#facc15;border-color:#713f12}
+.live-btn.win:hover{background:#713f12}
+.live-btn.kick{color:#f87171;border-color:#7f1d1d}
+.live-btn.kick:hover{background:#7f1d1d}
+.live-btn:disabled{opacity:.4;cursor:not-allowed}
+
+.toast{position:fixed;bottom:88px;left:50%;transform:translateX(-50%);background:#1e3a8a;color:#fff;padding:9px 16px;font:bold .78rem Arial,sans-serif;border:1px solid #3b82f6;z-index:3000;display:none;max-width:90%;text-align:center}
+.toast.show{display:block}
+.toast.error{background:#7f1d1d;border-color:#ef4444}
+.toast.success{background:#064e3b;border-color:#10b981}
 </style>
 </head>
 <body>
 <div id="app">
   <header id="hdr">
-    <h1>Telegram Bingo</h1>
-    <p>Play. Win. Together.</p>
+    <h1>Telegram Bingo <span style="color:#60a5fa">Control</span></h1>
+    <p>Live Monitor & Game Control</p>
   </header>
 
   <div class="tabs" id="tabs">
@@ -127,9 +180,64 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
       <div class="head">
         <div>
           <h2 id="room">10 ETB Room</h2>
-          <span class="tag" id="st">Running</span>
+          <span class="tag" id="st">LOBBY</span>
         </div>
         <span class="mut" id="count">0 players</span>
+      </div>
+
+      <div class="live-status-card">
+        <div class="live-status-grid">
+          <div class="live-stat">
+            <span>Called</span>
+            <b id="liveCalledCount">0 / 75</b>
+          </div>
+          <div class="live-stat">
+            <span>Last Call</span>
+            <b id="liveLastCall" class="gold">—</b>
+          </div>
+          <div class="live-stat">
+            <span>Prize Pool</span>
+            <b id="livePrizePool" class="green">0 ETB</b>
+          </div>
+          <div class="live-stat">
+            <span>Bots / Humans</span>
+            <b id="liveBotsHumans" class="blue">0 / 0</b>
+          </div>
+        </div>
+      </div>
+
+      <div class="called-strip" id="calledStrip">
+        <span class="called-empty">No numbers called yet</span>
+      </div>
+
+      <div class="ctrl-panel">
+        <div class="ctrl-title">Live Game Controls</div>
+
+        <div class="ctrl-row">
+          <button class="ctrl-btn green" id="ctrlStart" title="Force start lobby now">▶ Start Now</button>
+          <button class="ctrl-btn red" id="ctrlEnd" title="Force end running game">⏹ End Game</button>
+          <button class="ctrl-btn" id="ctrlReset" title="Reset room to lobby">↺ Reset Lobby</button>
+        </div>
+
+        <div class="ctrl-inline">
+          <input type="number" id="ctrlDrawNum" min="1" max="75" placeholder="Force draw number (1–75)">
+          <button class="ctrl-btn gold" id="ctrlDrawBtn" style="flex:none;min-width:74px">🎯 Draw</button>
+        </div>
+
+        <div class="ctrl-row">
+          <button class="ctrl-btn gold" id="ctrlForceBotWin" title="Force a random bot to win">🤖 Force Bot Win</button>
+          <button class="ctrl-btn" id="ctrlResetBots" title="Reset all bot balances to 1000">♻ Reset Bots</button>
+        </div>
+
+        <div class="ctrl-inline">
+          <input type="text" id="ctrlMsgInput" placeholder="Broadcast message to this room...">
+          <button class="ctrl-btn blue" id="ctrlBroadcastBtn" style="flex:none;min-width:74px">📢 Send</button>
+        </div>
+      </div>
+
+      <div class="head" style="margin-top:4px">
+        <h2 style="font-size:.95rem">Players in Room</h2>
+        <span class="mut" id="liveRoomCount">0</span>
       </div>
       <ul id="liveList"></ul>
     </section>
@@ -217,21 +325,14 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
   <button id="proofModalClose">Close</button>
 </div>
 
+<div id="toast" class="toast"></div>
+
 <script src="/socket.io/socket.io.js"></script>
 <script>
 (function () {
   'use strict';
 
   var $ = function (id) { return document.getElementById(id); };
-
-  var secret = new URLSearchParams(location.search).get('secret');
-  if (!secret) {
-    document.body.innerHTML =
-      '<div style="padding:24px;font-family:Arial;color:#f87171;text-align:center">' +
-      '<b>Access denied</b><br><span style="color:#94a3b8;font-size:.9rem">' +
-      'Missing secret. Use /live?secret=YOUR_SECRET</span></div>';
-    return;
-  }
 
   var ROUND_LIMIT = 10;
   var stake = 10;
@@ -245,6 +346,13 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
   var balTab = 'deposits';
   var deposits = [];
   var withdrawals = [];
+
+  var liveInfo = {
+    10: { status: 'lobby', calledNumbers: [], prizePool: 0, playersCount: 0, calledCount: 0, lastCall: null },
+    20: { status: 'lobby', calledNumbers: [], prizePool: 0, playersCount: 0, calledCount: 0, lastCall: null },
+    30: { status: 'lobby', calledNumbers: [], prizePool: 0, playersCount: 0, calledCount: 0, lastCall: null },
+    50: { status: 'lobby', calledNumbers: [], prizePool: 0, playersCount: 0, calledCount: 0, lastCall: null }
+  };
 
   var COLORS = [
     ['#1e3a8a', '#bfdbfe'], ['#134e4a', '#99f6e4'], ['#7c2d12', '#fdba74'],
@@ -286,6 +394,30 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
     return Math.floor(s / 86400) + 'd ago';
   }
 
+  function formatCall(n) {
+    if (n == null || isNaN(Number(n))) return '—';
+    var v = Number(n);
+    var L = v <= 15 ? 'B' : v <= 30 ? 'I' : v <= 45 ? 'N' : v <= 60 ? 'G' : 'O';
+    return L + '-' + v;
+  }
+
+  function toast(msg, type) {
+    var el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast show' + (type ? ' ' + type : '');
+    clearTimeout(el._t);
+    el._t = setTimeout(function () { el.classList.remove('show'); }, 3000);
+  }
+
+  function findUserBalance(telegramId) {
+    for (var i = 0; i < users.length; i++) {
+      if (String(users[i].telegramId) === String(telegramId)) {
+        return num(users[i].balance);
+      }
+    }
+    return null;
+  }
+
   function rowHtml(p, badge, cls, i, src) {
     var h = handle(p);
     var c = colorFor(h);
@@ -293,6 +425,30 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
       '<span class="av" style="background:' + c[0] + ';color:' + c[1] + '">' + esc(initialOf(h)) + '</span>' +
       '<span class="info"><b>' + esc(h) + '</b><small>' + esc(p.telegramId || '') + '</small></span>' +
       '<span class="badge ' + (cls || '') + '">' + esc(badge) + '</span></li>';
+  }
+
+  function livePlayerRowHtml(p, i) {
+    var h = handle(p);
+    var c = colorFor(h);
+    var id = String(p.telegramId || '');
+    var bal = findUserBalance(id);
+    var card = cardOf(p);
+    var isBot = !!p.isBot;
+    var balStr = isBot ? 'BOT' : (bal != null ? bal.toLocaleString() + ' ETB' : '—');
+    var balCls = isBot ? 'bot' : (bal === 0 ? 'z' : 'g');
+
+    return '<li class="live-player-row" data-src="live" data-i="' + i + '">' +
+      '<span class="av" style="width:36px;height:36px;font-size:.9rem;background:' + c[0] + ';color:' + c[1] + '">' + esc(initialOf(h)) + '</span>' +
+      '<span class="info">' +
+        '<b>' + esc(h) + (isBot ? ' <span class="badge bot" style="padding:1px 5px;font-size:.55rem">BOT</span>' : '') + '</b>' +
+        '<small>' + esc(id) + ' · Card #' + esc(card) + '</small>' +
+      '</span>' +
+      '<span class="badge ' + balCls + '">' + esc(balStr) + '</span>' +
+      '<span class="live-actions">' +
+        '<button class="live-btn win" data-live-win="1" data-stake="' + esc(stake) + '" data-id="' + esc(id) + '" data-isbot="' + (isBot ? '1' : '0') + '" title="Force win this player/bot">⚡ Win</button>' +
+        '<button class="live-btn kick" data-live-kick="1" data-stake="' + esc(stake) + '" data-id="' + esc(id) + '" title="Remove from room">✕</button>' +
+      '</span>' +
+    '</li>';
   }
 
   function userRowHtml(p, i) {
@@ -389,13 +545,46 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
     window.scrollTo(0, 0);
   }
 
+  function calculatePool(list, st) {
+    var n = list.length;
+    var s = num(st);
+    if (!n) return 0;
+    return n === 1 ? n * s : Math.floor(n * s * 0.8);
+  }
+
   function renderLive() {
     var list = live.filter(function (p) { return String(p.stake) === String(stake); });
     SRC.live = list;
-    $('count').textContent = list.length + ' players';
 
-    var st = status[stake] || status[String(stake)];
-    $('st').textContent = st ? String(st).toUpperCase() : 'RUNNING';
+    var bots = list.filter(function (p) { return p.isBot; }).length;
+    var humans = list.length - bots;
+
+    $('count').textContent = list.length + ' players';
+    $('liveRoomCount').textContent = list.length + ' in room';
+
+    var info = liveInfo[stake] || {};
+    var st = info.status || status[stake] || status[String(stake)] || 'lobby';
+    var stEl = $('st');
+    stEl.textContent = String(st).toUpperCase();
+    stEl.className = 'tag ' + (st === 'running' ? '' : (st === 'ended' ? 'red' : 'blue'));
+
+    var called = info.calledNumbers || [];
+    var last = called.length ? called[called.length - 1] : info.lastCall;
+    $('liveCalledCount').textContent = called.length + ' / 75';
+    $('liveLastCall').textContent = formatCall(last);
+    $('livePrizePool').textContent = (num(info.prizePool) || calculatePool(list, stake)) + ' ETB';
+    $('liveBotsHumans').textContent = bots + ' / ' + humans;
+
+    var strip = $('calledStrip');
+    if (!called.length) {
+      strip.innerHTML = '<span class="called-empty">No numbers called yet</span>';
+    } else {
+      strip.innerHTML = called.map(function (n, idx) {
+        var isLast = idx === called.length - 1;
+        return '<span class="called-chip' + (isLast ? ' latest' : '') + '">' + esc(n) + '</span>';
+      }).join('');
+      strip.scrollLeft = strip.scrollWidth;
+    }
 
     if (!list.length) {
       $('liveList').innerHTML = '<li class="empty">No players in ' + stake + ' ETB stake</li>';
@@ -403,7 +592,7 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
     }
     var html = '', i;
     for (i = 0; i < list.length; i++) {
-      html += rowHtml(list[i], '#' + cardOf(list[i]), '', i, 'live');
+      html += livePlayerRowHtml(list[i], i);
     }
     $('liveList').innerHTML = html;
   }
@@ -462,7 +651,6 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
       var amountSign = isDeposit ? '+' : '-';
       var statusCls = tx.status === 'Pending' ? 'y' : (tx.status === 'Approved' ? 'g' : 'z');
 
-      /* ---- proof photo (deposits only) ---- */
       var proofHtml = '';
       if (isDeposit) {
         if (tx.proof_photo_url) {
@@ -555,7 +743,8 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
 
     var card = cardOf(p);
     $('d-card').textContent = (card === 'N/A') ? 'N/A' : '#' + card;
-    $('d-bal').textContent = num(p.balance).toLocaleString() + ' ETB';
+    var bal = p.balance != null ? p.balance : findUserBalance(p.telegramId);
+    $('d-bal').textContent = (bal != null ? num(bal).toLocaleString() : '—') + ' ETB';
 
     show('details');
   }
@@ -600,9 +789,7 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
     fetch('/admin/set-balance', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
       body: JSON.stringify({
-        secret: secret,
         userId: id,
         telegramId: id,
         newBalance: newBal,
@@ -636,9 +823,78 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
       for (var j = 0; j < btns.length; j++) btns[j].dataset.bal = finalBal;
 
       renderUsers();
-      alert('Balance updated to ' + Number(finalBal).toLocaleString() + ' ETB');
+      renderLive();
+      toast('Balance updated to ' + Number(finalBal).toLocaleString() + ' ETB', 'success');
     })
     .catch(function (err) { alert('Error: ' + err.message); });
+  });
+
+  /* ---------- Live Control Handlers ---------- */
+  function emitControl(event, payload) {
+    if (!socket || !socket.connected) {
+      toast('Socket not connected', 'error');
+      return;
+    }
+    socket.emit(event, payload || {});
+  }
+
+  $('ctrlStart').addEventListener('click', function () {
+    if (!confirm('Force START the ' + stake + ' ETB game now?')) return;
+    emitControl('admin:startGame', { stake: Number(stake) });
+    toast('Start command sent', 'success');
+  });
+
+  $('ctrlEnd').addEventListener('click', function () {
+    if (!confirm('Force END the ' + stake + ' ETB game now?')) return;
+    emitControl('admin:endGame', { stake: Number(stake) });
+    toast('End command sent', 'success');
+  });
+
+  $('ctrlReset').addEventListener('click', function () {
+    if (!confirm('Reset ' + stake + ' ETB room to lobby?')) return;
+    emitControl('admin:resetGame', { stake: Number(stake) });
+    toast('Reset command sent', 'success');
+  });
+
+  $('ctrlDrawBtn').addEventListener('click', function () {
+    var n = parseInt($('ctrlDrawNum').value, 10);
+    if (isNaN(n) || n < 1 || n > 75) return toast('Enter a number 1–75', 'error');
+    emitControl('admin:forceDraw', { stake: Number(stake), number: n });
+    $('ctrlDrawNum').value = '';
+    toast('Forced draw: ' + n, 'success');
+  });
+
+  $('ctrlForceBotWin').addEventListener('click', function () {
+    if (!confirm('Force a random bot to win the current 20 ETB game?')) return;
+    emitControl('admin:forceBotWin', { stake: 20 });
+    toast('Force bot win sent', 'success');
+  });
+
+  $('ctrlResetBots').addEventListener('click', function () {
+    if (!confirm('Reset ALL bot balances to 1000 ETB?')) return;
+    fetch('/admin/bots-status')
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d.success || !Array.isArray(d.bots)) throw new Error('Failed to load bots');
+        var ids = d.bots.map(function (b) { return b.id; });
+        return Promise.all(ids.map(function (id) {
+          return fetch('/admin/bot-reset-balance', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ botId: id, newBalance: 1000 })
+          });
+        }));
+      })
+      .then(function () { toast('All bots reset to 1000 ETB', 'success'); })
+      .catch(function (e) { toast(e.message, 'error'); });
+  });
+
+  $('ctrlBroadcastBtn').addEventListener('click', function () {
+    var msg = $('ctrlMsgInput').value.trim();
+    if (!msg) return toast('Enter a message', 'error');
+    emitControl('admin:broadcast', { stake: Number(stake), message: msg });
+    $('ctrlMsgInput').value = '';
+    toast('Broadcast sent', 'success');
   });
 
   /* ---------- Events ---------- */
@@ -693,6 +949,44 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
       return;
     }
 
+    /* Live force win */
+    var winBtn = e.target.closest('[data-live-win]');
+    if (winBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      var wId = winBtn.dataset.id;
+      var wStake = Number(winBtn.dataset.stake);
+      var isBot = winBtn.dataset.isbot === '1';
+      if (!confirm('Force WIN for ' + wId + '?')) return;
+      if (isBot) {
+        fetch('/admin/bot-force-win', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ botId: wId })
+        })
+        .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status)); return d; }); })
+        .then(function (d) { toast(d.message || 'Bot forced to win', 'success'); })
+        .catch(function (err) { toast(err.message, 'error'); });
+      } else {
+        emitControl('admin:forceWin', { stake: wStake, telegramId: wId });
+        toast('Force win sent for ' + wId, 'success');
+      }
+      return;
+    }
+
+    /* Live kick */
+    var kickBtn = e.target.closest('[data-live-kick]');
+    if (kickBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      var kId = kickBtn.dataset.id;
+      var kStake = Number(kickBtn.dataset.stake);
+      if (!confirm('Kick player ' + kId + ' from ' + kStake + ' ETB room?')) return;
+      emitControl('admin:kickPlayer', { stake: kStake, telegramId: kId });
+      toast('Kick sent for ' + kId, 'success');
+      return;
+    }
+
     /* Balance + / − */
     var adj = e.target.closest('[data-act]');
     if (adj) {
@@ -707,23 +1001,22 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
       return;
     }
 
-    /* Approve / Reject transaction — uses the EXISTING server endpoints */
+    /* Approve / Reject transaction */
     var txBtn = e.target.closest('[data-action]');
     if (txBtn) {
       e.preventDefault();
       e.stopPropagation();
-      var action = txBtn.dataset.action;              // 'approve' | 'reject'
+      var action = txBtn.dataset.action;
       var txId   = txBtn.dataset.id;
-      var txType = txBtn.dataset.type;                // 'deposits' | 'withdrawals'
-      var singular = txType.slice(0, -1);             // 'deposit'  | 'withdrawal'
+      var txType = txBtn.dataset.type;
+      var singular = txType.slice(0, -1);
 
       if (!confirm('Are you sure you want to ' + action + ' this ' + singular + '?')) return;
 
       fetch('/admin/process-' + singular, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ requestId: txId, action: action, secret: secret })
+        body: JSON.stringify({ requestId: txId, action: action })
       })
       .then(function (r) {
         return r.json().then(function (d) {
@@ -733,7 +1026,7 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
       })
       .then(function (d) {
         if (d && d.success === false) throw new Error(d.error || 'Failed');
-        alert('Transaction ' + action + 'd successfully.');
+        toast('Transaction ' + action + 'd successfully.', 'success');
         if (txType === 'deposits') socket.emit('admin:getDeposits');
         else socket.emit('admin:getWithdrawals');
       })
@@ -742,7 +1035,7 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
     }
 
     /* Row click -> details */
-    var li = e.target.closest('.row');
+    var li = e.target.closest('.row, .live-player-row');
     if (!li) return;
     var arr = SRC[li.dataset.src] || [];
     var p = arr[parseInt(li.dataset.i, 10)];
@@ -757,9 +1050,8 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
 
   $('back').addEventListener('click', function () { show(lastMain); });
 
-  /* ---------- Socket ---------- */
+  /* ---------- Socket — open, no auth required ---------- */
   var socket = io('/admin', {
-    query: { secret: secret },
     transports: ['websocket', 'polling']
   });
 
@@ -783,15 +1075,47 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
     } else {
       live = data.players || [];
       status = data.gameStatus || {};
+      if (data.gameInfo) {
+        Object.keys(liveInfo).forEach(function (s) {
+          if (data.gameInfo[s]) {
+            liveInfo[s] = Object.assign(liveInfo[s], data.gameInfo[s]);
+          }
+        });
+      }
       var w = data.winners || data.roundWinners || data.winnerHistory;
       if (Array.isArray(w) && w.length) setWinners(w);
     }
     renderLive();
   });
 
+  socket.on('admin:calledNumber', function (d) {
+    if (!d) return;
+    var s = d.stake;
+    if (s == null) s = 20;
+    if (!liveInfo[s]) liveInfo[s] = {};
+    liveInfo[s].calledNumbers = d.calledNumbers || liveInfo[s].calledNumbers;
+    liveInfo[s].calledCount = (liveInfo[s].calledNumbers || []).length;
+    liveInfo[s].lastCall = d.number;
+    if (String(s) === String(stake)) renderLive();
+  });
+
+  socket.on('admin:gameUpdate', function (d) {
+    if (!d) return;
+    var s = d.stake;
+    if (!s) return;
+    if (!liveInfo[s]) liveInfo[s] = {};
+    Object.assign(liveInfo[s], d);
+    if (String(s) === String(stake)) renderLive();
+  });
+
+  socket.on('admin:toast', function (d) {
+    if (d && d.message) toast(d.message, 'info');
+  });
+
   socket.on('admin:allRegisteredPlayers', function (data) {
     users = Array.isArray(data) ? data : (data.users || []);
     renderUsers();
+    renderLive();
   });
 
   socket.on('admin:depositsList', function(data) {
@@ -823,7 +1147,26 @@ nav button.on{background:#1e3a8a;color:#3b82f6}
     });
   });
 
+  /* Fallback poll for 20 ETB called numbers */
+  setInterval(function () {
+    if (!socket.connected) return;
+    fetch('/admin/bots-status')
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d || !d.success) return;
+        liveInfo[20].status = d.status20 || liveInfo[20].status;
+        liveInfo[20].calledNumbers = d.calledNumbers || [];
+        liveInfo[20].calledCount = liveInfo[20].calledNumbers.length;
+        liveInfo[20].lastCall = liveInfo[20].calledNumbers.length
+          ? liveInfo[20].calledNumbers[liveInfo[20].calledNumbers.length - 1]
+          : null;
+        if (String(stake) === '20') renderLive();
+      })
+      .catch(function () {});
+  }, 3000);
+
   renderWinners();
+  renderLive();
 })();
 </script>
 </body>
