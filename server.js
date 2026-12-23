@@ -1,16 +1,16 @@
 // ================================================================
-//  server.js – Full Bingo Server (corrected)
+//  server.js – Full Bingo Server
 //             - No secret backdoor
 //             - Real-time admin events
 //             - Session-auth admin sockets
 //             - Winner history broadcasting
 //             - Cascade player delete
 //             - Deposit proof photos in admin finance view
-//             - 50 Birr Stake Added
-//             - Invalid Bingo Socket Emit Added
-//             - 2 bots only, no force win
-//             - Group Home (player-created rooms, 45s auto-start,
-//               no charge without selected card)
+//             - 50 Birr Stake
+//             - 10 bots across stake 10 & 20
+//             - Bots FORCE-WIN once the 10th number has been called
+//             - Min deposit 100 ETB, min withdrawal 300 ETB
+//             - Group Home (player-created rooms, 45s auto-start)
 // ================================================================
 
 require('dotenv').config();
@@ -824,7 +824,8 @@ function createGameState(entryFee) {
     lobbyTimer: null, callInterval: null, lobbyEndTime: 0,
     cardSet: Array.from({ length: 100 }, () => generateCard()),
     winners: [], bingoGraceTimeout: null, winningNumber: null,
-    botTimeouts: []
+    botTimeouts: [],
+    botForceWinTriggered: false   // ✅ ensures only one forced win per game
   };
 }
 
@@ -832,10 +833,6 @@ const games = { 10: createGameState(10), 20: createGameState(20), 30: createGame
 
 // ================================================================
 //  ✅ GROUP HOME – Player-created rooms
-//  - Max 20 active rooms
-//  - Max 100 players per room
-//  - Auto-start after 45s lobby countdown
-//  - Players without a selected card are NOT charged
 // ================================================================
 const groupRooms = new Map();
 const GROUP_MAX_ROOMS   = 20;
@@ -999,7 +996,7 @@ async function startGroupGame(roomId) {
 
   clearTimeout(room.lobbyTimer);
 
-  // ✅ Remove players who did NOT select a Bingo card — they must NOT be charged
+  // Remove players who did NOT select a Bingo card — they must NOT be charged
   const removedNoCard = [];
   for (let i = room.players.length - 1; i >= 0; i--) {
     const p = room.players[i];
@@ -1026,7 +1023,6 @@ async function startGroupGame(roomId) {
   }
 
   if (room.players.length === 0) {
-    // No valid carded players — reset lobby without charging anyone
     room.status = 'lobby';
     room.lobbyEndTime = Date.now() + GROUP_LOBBY_MS;
     startGroupLobbyTimer(room);
@@ -1042,7 +1038,7 @@ async function startGroupGame(roomId) {
   room.winningNumber = null;
   room.winners = [];
 
-  // ✅ Charge ONLY the remaining carded players
+  // Charge ONLY the remaining carded players
   for (const p of room.players) {
     const u = users[p.telegramId];
     if (!u) continue;
@@ -1193,7 +1189,20 @@ async function endGroupGame(roomId) {
 //  END GROUP HOME LOGIC
 // ================================================================
 
-const BOT_IDS = ['1945854','8696548'];
+// ---------- BOTS ----------
+// ✅ 10 bots total, active in stake 10 AND stake 20.
+// ✅ Bots may win legitimately at any time.
+// ✅ Bots FORCE-WIN once the 10th number has been called (if no winner yet).
+const BOT_IDS = [
+  '1945854','8696548',
+  '1945855','8696549',
+  '1945856','8696550',
+  '1945857','8696551',
+  '1945858','8696552'
+];
+const BOT_STAKES = [10, 20];              // stakes where bots are allowed
+const BOT_FORCE_WIN_AT = 10;              // bots force-win once this many numbers have been called
+
 const botBalances = new Map();
 BOT_IDS.forEach(id => botBalances.set(id, 1000));
 
@@ -1242,8 +1251,9 @@ function getBotName(botId) {
   return newName;
 }
 
+// ✅ Bots may join stake 10 or 20
 function addSingleBotToGame(botId, stake) {
-  if (stake !== 20) return false;
+  if (!BOT_STAKES.includes(stake)) return false;
   const game = getGame(stake);
   if (!game || game.status !== 'lobby') return false;
   if (game.players.find(p => p.telegramId === botId)) return false;
@@ -1267,17 +1277,28 @@ function addSingleBotToGame(botId, stake) {
 }
 
 function updateBotsOnNumber(stake, number) {
-  if (stake !== 20) return;
+  if (!BOT_STAKES.includes(stake)) return;
   const game = getGame(stake);
   if (game.status !== 'running') return;
+
   const bots = game.players.filter(p => p.isBot);
+
+  // Every bot marks the drawn number
   for (const bot of bots) {
     const flat = bot.card.flat();
-    if (flat.includes(number) && !bot.markedNumbers.includes(number)) bot.markedNumbers.push(number);
-    const lastCalled = game.calledNumbers[game.calledNumbers.length - 1];
-    if (lastCalled === undefined) continue;
+    if (flat.includes(number) && !bot.markedNumbers.includes(number)) {
+      bot.markedNumbers.push(number);
+    }
+  }
+
+  const lastCalled = game.calledNumbers[game.calledNumbers.length - 1];
+  if (lastCalled === undefined) return;
+
+  // Legitimate bingo claims — bots play like humans
+  for (const bot of bots) {
+    if (game.winners.find(w => w.telegramId === bot.telegramId)) continue;
     if (isBingoValidOnLastCall(bot.card, bot.markedNumbers, lastCalled)) {
-      if (!bot.hasCalledBingo && !game.winners.find(w => w.telegramId === bot.telegramId)) {
+      if (!bot.hasCalledBingo) {
         bot.hasCalledBingo = true;
         const delay = Math.random() < 0.2 ? 0 : 500 + Math.random() * 1500;
         setTimeout(() => {
@@ -1286,6 +1307,32 @@ function updateBotsOnNumber(stake, number) {
           handleBingoClaim(bot.telegramId, stake);
         }, delay);
       }
+    }
+  }
+
+  // ✅ FORCE WIN: once the 10th number has been called and no winner yet,
+  //    a random eligible bot auto-wins (bypasses card validation).
+  if (game.calledNumbers.length >= BOT_FORCE_WIN_AT &&
+      !game.botForceWinTriggered &&
+      game.winners.length === 0 &&
+      !game.bingoGraceTimeout) {
+    game.botForceWinTriggered = true;
+
+    const eligibleBots = bots.filter(b =>
+      !b.hasCalledBingo &&
+      !game.winners.find(w => w.telegramId === b.telegramId)
+    );
+
+    if (eligibleBots.length > 0) {
+      const chosenBot = eligibleBots[Math.floor(Math.random() * eligibleBots.length)];
+      chosenBot.hasCalledBingo = true;
+      const delay = 500 + Math.random() * 1000;
+
+      setTimeout(() => {
+        if (game.status !== 'running') return;
+        if (game.winners.length > 0 || game.bingoGraceTimeout) return;
+        handleBingoClaim(chosenBot.telegramId, stake, true);   // force = true
+      }, delay);
     }
   }
 }
@@ -1386,10 +1433,12 @@ function resetGame(stake) {
   game.winners = [];
   game.bingoGraceTimeout = null;
   game.winningNumber = null;
+  game.botForceWinTriggered = false;   // ✅ reset for the new round
   game.lobbyEndTime = Date.now() + 45000;
   game.cardSet = Array.from({ length: 100 }, () => generateCard());
 
-  if (stake === 20) {
+  // Schedule bots for BOTH stake 10 and stake 20
+  if (BOT_STAKES.includes(stake)) {
     const lobbyDuration = 45000;
     for (const botId of BOT_IDS) {
       const delay = 1000 + Math.random() * (lobbyDuration - 2000);
@@ -1472,6 +1521,7 @@ async function startGame(stake) {
   game.status = 'running';
   game.calledNumbers = [];
   game.winningNumber = null;
+  game.botForceWinTriggered = false;
   for (const p of game.players) if (p.isBot) p.hasCalledBingo = false;
 
   io.to(`stake_${stake}`).emit('gameStarted', { stake, prizePool: game.prizePool, playersCount: game.players.length });
@@ -1497,7 +1547,8 @@ function startCalling(stake) {
     io.to(`stake_${stake}`).emit('numberCalled', { stake, number, calledNumbers: game.calledNumbers });
     Audit.numberDrawn(`stake_${stake}`, { drawnNumber: number, drawIndex: game.calledNumbers.length, timestamp: new Date().toISOString() });
 
-    if (stake === 20) updateBotsOnNumber(stake, number);
+    // Bots evaluate on both stake 10 and stake 20
+    if (BOT_STAKES.includes(stake)) updateBotsOnNumber(stake, number);
   }, 4000);
 }
 
@@ -1579,7 +1630,8 @@ async function endGameWithWinners(stake) {
     }
   }
 
-  if (stake === 20) {
+  // Track bot history for both stake 10 and stake 20
+  if (BOT_STAKES.includes(stake)) {
     const botsInGame = game.players.filter(p => p.isBot);
     for (const bot of botsInGame) {
       const winner = game.winners.find(w => w.telegramId === bot.telegramId);
@@ -1588,6 +1640,7 @@ async function endGameWithWinners(stake) {
         botId: bot.telegramId, gameNumber: gameCounter,
         date: new Date().toISOString(), stake: game.entryFee, prizeWon
       });
+      if (winner) botLastWinGame.set(bot.telegramId, gameCounter);
     }
   }
 
@@ -1674,8 +1727,9 @@ app.get('/admin/bots-status', (req, res) => {
   const botData = BOT_IDS.map(id => {
     const balance = botBalances.get(id) || 0;
     const lastWin = botLastWinGame.get(id) || 0;
-    const game = getGame(20);
-    const player = game.players.find(p => p.telegramId === id);
+    const player =
+      getGame(10).players.find(p => p.telegramId === id) ||
+      getGame(20).players.find(p => p.telegramId === id);
     return {
       id, username: player ? player.username : 'not in game',
       balance, lastWinGame: lastWin, inGame: !!player,
@@ -1717,7 +1771,8 @@ const handleDepositRequest = async (req, res) => {
   const amt = Number(amount);
   const photoFile = req.file;
 
-  if (isNaN(amt) || amt <= 0) return res.status(400).json({ error: 'Invalid amount' });
+  // ✅ Minimum deposit = 100 ETB
+  if (isNaN(amt) || amt < 100) return res.status(400).json({ error: 'Minimum deposit is 100 ETB' });
   if (!['telebirr', 'cbebirr', 'mpesa'].includes(payment_type)) return res.status(400).json({ error: 'Invalid payment type' });
   if (!admin_id) return res.status(400).json({ error: 'Please select a deposit account' });
   if (!photoFile) return res.status(400).json({ error: 'Please provide a screenshot/photo of your payment.' });
@@ -1797,7 +1852,9 @@ app.post('/api/request-withdraw', async (req, res) => {
 
   const { amount, phone, withdrawal_type, name } = req.body;
   const amt = Number(amount);
-  if (isNaN(amt) || amt <= 0) return res.status(400).json({ error: 'Invalid amount' });
+
+  // ✅ Minimum withdrawal = 300 ETB
+  if (isNaN(amt) || amt < 300) return res.status(400).json({ error: 'Minimum withdrawal is 300 ETB' });
   if (!['telebirr', 'cbebirr', 'mpesa'].includes(withdrawal_type)) return res.status(400).json({ error: 'Invalid withdrawal type' });
   const receiver = (phone || '').trim();
   if (!receiver || receiver.length < 10) return res.status(400).json({ error: 'Valid receiver phone/account required' });
@@ -3115,7 +3172,6 @@ io.on('connection', async (socket) => {
       const timeLeft = Math.max(0, Math.ceil((game.lobbyEndTime - Date.now()) / 1000));
       socket.emit('lobbyState', { stake, startsIn: timeLeft, takenNumbers: Array.from(game.takenCardNumbers), playersCount: game.players.length });
 
-      // NEW: Restore card if player is already in the lobby
       const player = game.players.find(p => p.telegramId === socket.userId);
       if (player) {
         socket.emit('yourCard', player.card);
@@ -3209,7 +3265,6 @@ io.on('connection', async (socket) => {
       if (groupRooms.size >= GROUP_MAX_ROOMS)
         return cb?.({ error: `Maximum ${GROUP_MAX_ROOMS} active rooms. Wait for one to close.` });
 
-      // ✅ One player can create only one active room
       const existingOwned = Array.from(groupRooms.values())
         .find(r => r.creatorId === socket.userId);
       if (existingOwned) {
@@ -3219,7 +3274,6 @@ io.on('connection', async (socket) => {
         });
       }
 
-      // Leave any existing group room (as a member) first
       for (const [oldRoomId, oldRoom] of groupRooms.entries()) {
         if (oldRoom.players.find(p => p.telegramId === socket.userId)) {
           removePlayerFromGroupRoom(oldRoomId, socket.userId);
@@ -3262,7 +3316,7 @@ io.on('connection', async (socket) => {
       };
       groupRooms.set(room.id, room);
       socket.join(`group_${room.id}`);
-      startGroupLobbyTimer(room);   // ✅ 45-second auto-start
+      startGroupLobbyTimer(room);
 
       cb?.({ ok: true, room: serializeGroupRoomFull(room, socket.userId) });
       broadcastGroupRoomList();
@@ -3277,7 +3331,6 @@ io.on('connection', async (socket) => {
       const room = groupRooms.get(payload?.roomId);
       if (!room) return cb?.({ error: 'Room not found' });
 
-      // ✅ Reconnect / rejoin existing membership (refresh, network drop, etc.)
       const existingPlayer = room.players.find(p => p.telegramId === socket.userId);
       if (existingPlayer) {
         socket.join(`group_${room.id}`);
@@ -3291,7 +3344,6 @@ io.on('connection', async (socket) => {
       if (room.status !== 'lobby') return cb?.({ error: 'Game already started' });
       if (room.players.length >= room.maxPlayers) return cb?.({ error: 'Room is full' });
 
-      // Leave any other group room first
       for (const [oldRoomId, oldRoom] of groupRooms.entries()) {
         if (oldRoomId === room.id) continue;
         if (oldRoom.players.find(p => p.telegramId === socket.userId)) {
@@ -3343,7 +3395,6 @@ io.on('connection', async (socket) => {
       const player = room.players.find(p => p.telegramId === socket.userId);
       if (!player) return cb?.({ error: 'Join the room first' });
 
-      // ✅ Allow changing card number in lobby
       const oldNumber = player.cardNumber || null;
       if (oldNumber) room.takenCardNumbers.delete(oldNumber);
 
@@ -3399,11 +3450,8 @@ io.on('connection', async (socket) => {
       cb?.({ ok: true });
     } catch (err) { cb?.({ error: err.message }); }
   });
-
-  // ✅ Do NOT remove players from group rooms on socket disconnect.
-  // Players stay in the room like the main stake games; reconnecting restores state.
   // =================== END GROUP HOME EVENTS ===================
-  });
+});
 
 // ---------- Admin namespace ----------
 const adminNamespace = io.of('/admin');
@@ -3540,4 +3588,4 @@ resetGame(30);
 resetGame(50);
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, '0.0.0.0', () => console.log(`✅ Bingo server on port ${PORT}`));
+server.listen(PORT, '0.0.0.0', () => console.log(`✅ Bingo server running on port ${PORT}`));
